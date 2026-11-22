@@ -41,11 +41,56 @@ test('inventory change resets cursor; complete pass must recheck every package',
 }));
 
 test('hard interruption preserves earlier findings and retries the unfinished dependency', () => fixture(async (root, {scanWithProgress, readScanProgress}) => {
-  const options = {manifest: path.join(root, 'package.json'), stateDir: root, budgetMs: 100, runId: 'interrupted'};
-  await assert.rejects(scanWithProgress(inventory, {...options, analyze: async pkg => {
-    if(pkg.name === 'pkg-1') throw new Error('simulated process interruption');
-    return {...good(pkg.name), decision: {action: 'BARK', coverage: 'complete'}};
-  }}), /interruption/);
+  const {fork} = require('node:child_process');
+  const {pathToFileURL} = require('node:url');
+  const options = {manifest: path.join(root, 'package.json'), stateDir: root, budgetMs: 100, now: () => 0, runId: 'interrupted'};
+  const childFile = path.join(root, 'interrupted.mjs');
+  fs.writeFileSync(childFile, `
+    import {scanWithProgress} from ${JSON.stringify(pathToFileURL(path.resolve(__dirname, '../src/scan-progress.js')).href)};
+    await scanWithProgress(${JSON.stringify(inventory)}, {
+      ...${JSON.stringify(options)}, now: () => 0,
+      analyze: async pkg => {
+        if (pkg.name === 'pkg-1') {
+          // The previous dependency's checkpoint is durable before this call.
+          process.channel.ref();
+          process.send('checkpoint-ready');
+          await new Promise(() => {});
+        }
+        return {...(${good.toString()})(pkg.name), decision: {action: 'BARK', coverage: 'complete'}};
+      }
+    });
+  `);
+  const child = fork(childFile, [], {execArgv: [], stdio: ['ignore', 'ignore', 'pipe', 'ipc']});
+  let stderr = '';
+  child.stderr.on('data', chunk => {stderr += chunk;});
+  const exited = new Promise(resolve => child.once('close', (code, signal) => resolve({code, signal})));
+  try {
+    await new Promise((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(deadline);
+        child.off('message', onMessage);
+        child.off('error', onError);
+        child.off('exit', onExit);
+      };
+      const onMessage = message => {
+        if (message === 'checkpoint-ready') {cleanup(); resolve();}
+      };
+      const onError = error => {cleanup(); reject(error);};
+      const onExit = (code, signal) => onError(new Error(`Child exited before checkpoint: ${code}/${signal}: ${stderr}`));
+      const deadline = setTimeout(() => onError(new Error(`No checkpoint signal within 30 seconds: ${stderr}`)), 30000);
+      child.on('message', onMessage);
+      child.once('error', onError);
+      child.once('exit', onExit);
+    });
+    const checkpoint = readScanProgress(options.manifest, root, 'interrupted');
+    assert.equal(checkpoint.dangerousCount, 1);
+    assert.equal(checkpoint.scannedDependencyCount, 1);
+    assert.equal(child.kill('SIGKILL'), true);
+    assert.equal((await exited).signal, 'SIGKILL');
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await exited;
+  }
   const saved = readScanProgress(options.manifest, root, 'interrupted');
   assert.equal(saved.dangerousCount, 1);
   assert.equal(saved.scannedDependencyCount, 1);
