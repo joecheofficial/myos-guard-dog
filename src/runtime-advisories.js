@@ -231,6 +231,7 @@ export function candidatePaths({ fs = defaultFs, env = process.env, home = homed
     for (const p of glob(fs, join(prefix, 'opt'), /^node(@\d+)?$/, 'bin/node')) add(p, 'homebrew');
   }
   add(join(home, '.local', 'allsorted-node', 'bin', 'node'), 'allsorted');
+  for (const p of glob(fs, join(home, '.local', 'allsorted-whatsapp-node'), /^\d+\.\d+\.\d+$/, 'bin/node')) add(p, 'allsorted-whatsapp');
   add(join(home, 'bin', 'node'), 'home-bin');
   for (const p of glob(fs, join(home, '.nvm', 'versions', 'node'), /^v\d/, 'bin/node')) add(p, 'nvm');
   for (const root of [join(home, '.fnm', 'node-versions'), join(home, '.local', 'share', 'fnm', 'node-versions'), join(home, 'Library', 'Application Support', 'fnm', 'node-versions')])
@@ -300,6 +301,7 @@ function classifySource(realPath, sources, home) {
   if (isVendor(realPath)) return 'vendor';
   if (homebrewFormula(realPath)) return 'homebrew';
   if (realPath.startsWith(posix.join(home, '.local', 'allsorted-node') + '/')) return 'allsorted';
+  if (realPath.startsWith(posix.join(home, '.local', 'allsorted-whatsapp-node') + '/')) return 'allsorted-whatsapp';
   for (const s of ['installer', 'home-bin', 'path', 'self']) if (sources.includes(s)) return s;
   return 'other';
 }
@@ -500,6 +502,7 @@ export function recommendedAction(runtime, { brewStable = {}, platform = process
   if (runtime.status === 'vendor-managed') return 'Vendor-managed: update the owning application; do not replace its bundled binary.';
   if (runtime.status === 'ok' || runtime.status === 'shim') return 'None.';
   if (runtime.status === 'unknown') return runtime.action || 'Verify this runtime manually.';
+  if (runtime.source === 'allsorted-whatsapp') return 'Use the All Sorted WhatsApp updater to install the new pinned runtime, then restart the worker if it is running.';
   const target = runtime.fixedIn || runtime.latestOnMajor;
   const major = runtime.version ? parseVersion(runtime.version)[0] : null;
   if (runtime.status === 'eol') return `Node ${major} is end of life: move to a supported LTS major and retire this binary.`;
@@ -550,7 +553,7 @@ export function buildFixPlan(report, { platform = process.platform, arch = proce
     steps++;
     const cves = (r.cves || []).filter(id => /^CVE-\d{4}-\d+$/.test(id));
     lines.push('', `# ${r.path.replace(/[\r\n]/g, ' ')} (${r.version}, ${r.status}${r.active === false ? ', installed but inactive' : ''}${cves.length ? ', ' + cves.join(' ') : ''})`);
-    if (r.status === 'eol') { lines.push(`# ${r.action}`); continue; }
+    if (r.status === 'eol' || r.source === 'allsorted-whatsapp') { lines.push(`# ${r.action}`); continue; }
     const v = r.fixedIn || r.latestOnMajor;
     if (!VERSION_RE.test(String(v)) || !VERSION_RE.test(String(r.version))) { lines.push('# Version data is not a plain release number; fix manually.'); continue; }
     if (/^brew update && brew upgrade node(@\d+)?$/.test(r.action)) { lines.push(r.action); continue; }
