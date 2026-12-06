@@ -159,6 +159,30 @@ test('stale process: running inode differs from the file now at that path', asyn
   assert.equal(report.exitCode, 0);
 });
 
+test('discovers the versioned All Sorted WhatsApp runtime and defers updates to its owner', async () => {
+  const m = await load();
+  const home = '/Users/x';
+  const root = home + '/.local/allsorted-whatsapp-node';
+  const bin = root + '/22.23.3/bin/node';
+  const backupBin = root + '/22.23.3.previous/bin/node';
+  const sys = fakeSystem({
+    [bin]: { ino: 1, version: 'v22.23.3' },
+    [backupBin]: { ino: 2, version: 'v22.23.3' }
+  });
+  sys.fs.readdir = p => p === root ? ['22.23.3', '22.23.3.previous'] : [];
+  const report = await m.checkRuntimes({ ...sys, env: env([]), home, now: NOW, advisoryData: await data(), processes: [], vercel: false });
+  assert.equal(report.runtimes.length, 1);
+  const runtime = report.runtimes[0];
+  assert.equal(runtime.path, bin);
+  assert.equal(runtime.source, 'allsorted-whatsapp');
+  assert.equal(runtime.status, 'vulnerable');
+  assert.equal(runtime.fixedIn, 'v22.23.4');
+  assert.match(runtime.action, /All Sorted WhatsApp updater/);
+  const plan = m.buildFixPlan(report);
+  assert.match(plan, /# .*All Sorted WhatsApp updater/);
+  assert.doesNotMatch(plan, /curl|install -m/);
+});
+
 test('vendor-bundled runtime in a running app is vendor-managed with no fix action', async () => {
   const m = await load();
   const bin = '/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node';

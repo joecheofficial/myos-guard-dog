@@ -73,3 +73,48 @@ test('a deferred project whose lock changes loses current advisory coverage',asy
   assert.equal(receipt.dependencyCount,2);assert.equal(receipt.advisoryCheckedCount,1);assert.equal(receipt.phases.advisories,'incomplete');assert.ok(receipt.issues.some(x=>/inventory changed/.test(x)));
  }finally{if(previous===undefined)delete process.env.GUARDOG_HOME;else process.env.GUARDOG_HOME=previous;fs.rmSync(root,{recursive:true,force:true});}
 });
+
+test('rotating enrichment can fit a paced lookup in a large inventory', async () => {
+ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-nightly-enrichment-'));
+ const previous = process.env.GUARDOG_HOME;
+ try {
+  process.env.GUARDOG_HOME = path.join(root, 'state');
+  fs.mkdirSync(process.env.GUARDOG_HOME);
+  fs.writeFileSync(path.join(process.env.GUARDOG_HOME, 'config.json'), JSON.stringify({ nightlyUpdates: false }));
+  for (let i = 0; i < 24; i++) {
+   const dir = path.join(root, 'project-' + String(i).padStart(2, '0'));
+   fs.mkdirSync(dir);
+   fs.writeFileSync(path.join(dir, 'package.json'), '{}');
+  }
+  const { runNightly } = await import('../bin/nightly-scan.js');
+  let time = 1_700_000_000_000, firstEnrichment;
+  const result = runNightly({
+   roots: [root], config: { partialNightlyOk: true }, timeoutMs: 240000,
+   now: () => time, healthOptions: { platform: 'linux', run: () => ({ status: 0, stdout: '' }) },
+   run: (_, args, options) => {
+    const advisory = args.includes('--advisories-only');
+    const budget = Number(args[args.indexOf('--budget-ms') + 1]);
+    if (advisory) time += 5000;
+    else {
+     firstEnrichment ??= { budget, timeout: options.timeout, remaining: 1_700_000_240_000 - time };
+     time += Math.min(options.timeout, 20000);
+    }
+    const completed = !advisory && budget >= 20000;
+    return { status: advisory || completed ? 0 : 2, stdout: JSON.stringify({
+     status: advisory || completed ? 'complete' : 'incomplete', inventoryComplete: true,
+     dependencyCount: 1, advisoryCheckedCount: 1, enrichmentCheckedCount: completed ? 1 : 0,
+     issues: completed || advisory ? [] : ['Deferred enrichment'], findings: [],
+    }) };
+   },
+  });
+  assert.ok(firstEnrichment.budget >= 20000);
+  assert.ok(firstEnrichment.timeout <= firstEnrichment.remaining);
+  assert.equal(result.advisoryCheckedCount, 24);
+  assert.ok(result.enrichmentCheckedCount > 0);
+  assert.equal(result.phases.enrichment, 'incomplete');
+ } finally {
+  if (previous === undefined) delete process.env.GUARDOG_HOME;
+  else process.env.GUARDOG_HOME = previous;
+  fs.rmSync(root, { recursive: true, force: true });
+ }
+});

@@ -209,7 +209,13 @@ function performNightly(options) {
       if (partialOk) { deferred.push(...ordered.slice(index)); } else receipt.issues.push('Nightly scan time budget exhausted.');
       break;
     }
-    const timeout = Number.isFinite(manifestTimeoutMs) && manifestTimeoutMs > 0 ? Math.min(remaining, manifestTimeoutMs, Math.max(1,Math.floor(remaining/(ordered.length-index)))) : remaining;
+    const fairShare = Math.max(1, Math.floor(remaining / (ordered.length - index)));
+    // Rotating scans can defer later manifests. Give the active manifest time for
+    // paced registry and malware checks instead of timing out every manifest.
+    const enrichmentSlice = partialOk ? Math.max(fairShare, 90000) : fairShare;
+    const timeout = Number.isFinite(manifestTimeoutMs) && manifestTimeoutMs > 0
+      ? Math.min(remaining, manifestTimeoutMs, enrichmentSlice)
+      : remaining;
     const runId = randomUUID();
     // Leave room for an in-flight registry/VT/OSV check to finish and checkpoint.
     const budgetMs = Math.max(1, timeout - Math.min(120000, timeout / 2));
