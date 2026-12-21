@@ -231,7 +231,11 @@ export function candidatePaths({ fs = defaultFs, env = process.env, home = homed
     for (const p of glob(fs, join(prefix, 'opt'), /^node(@\d+)?$/, 'bin/node')) add(p, 'homebrew');
   }
   add(join(home, '.local', 'allsorted-node', 'bin', 'node'), 'allsorted');
-  for (const p of glob(fs, join(home, '.local', 'allsorted-whatsapp-node'), /^\d+\.\d+\.\d+$/, 'bin/node')) add(p, 'allsorted-whatsapp');
+  // One folder per version, and WhatsApp starts only the newest; older ones are unused leftovers.
+  const order = p => p.split('/').at(-3).split('.').map(Number);
+  const whatsapp = glob(fs, join(home, '.local', 'allsorted-whatsapp-node'), /^\d+\.\d+\.\d+$/, 'bin/node')
+    .sort((a, b) => { const [x, y] = [order(a), order(b)]; return y[0] - x[0] || y[1] - x[1] || y[2] - x[2]; })[0];
+  if (whatsapp) add(whatsapp, 'allsorted-whatsapp');
   add(join(home, 'bin', 'node'), 'home-bin');
   for (const p of glob(fs, join(home, '.nvm', 'versions', 'node'), /^v\d/, 'bin/node')) add(p, 'nvm');
   for (const root of [join(home, '.fnm', 'node-versions'), join(home, '.local', 'share', 'fnm', 'node-versions'), join(home, 'Library', 'Application Support', 'fnm', 'node-versions')])

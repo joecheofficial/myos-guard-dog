@@ -159,6 +159,13 @@ test('stale process: running inode differs from the file now at that path', asyn
   assert.equal(report.exitCode, 0);
 });
 
+test('an unused older WhatsApp runtime is not reported once a newer one is installed', async () => {
+  const m = await load();
+  const root = '/Users/x/.local/allsorted-whatsapp-node';
+  const fs = { readdir: p => p === root ? ['22.9.0', '22.24.0', '22.23.4'] : [] };
+  const found = m.candidatePaths({ fs, env: env([]), home: '/Users/x', platform: 'darwin', execPath: '' }).filter(row => row.source === 'allsorted-whatsapp');
+  assert.deepEqual(found.map(row => row.path), [`${root}/22.24.0/bin/node`]);
+});
 test('discovers the versioned All Sorted WhatsApp runtime and defers updates to its owner', async () => {
   const m = await load();
   const home = '/Users/x';
