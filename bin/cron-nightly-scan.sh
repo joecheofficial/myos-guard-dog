@@ -91,10 +91,11 @@ fi
 # soon as that budget is exhausted, unlike the historical per-manifest loop.
 # Guard Dog pins Node 24 (.nvmrc, engines, src/node-version.js). Homebrew's
 # default `node` is 26 on the Studio, which made every nightly run exit 1 with
-# ERR_UNSUPPORTED_NODE_VERSION. Prefer a Node 24 binary when one is installed.
+# ERR_UNSUPPORTED_NODE_VERSION. Prefer the stable Studio installation so a
+# concurrent Homebrew cleanup cannot remove process.execPath mid-scan.
 GUARD_DOG_NODE="${GUARD_DOG_NODE:-}"
 if [ -z "$GUARD_DOG_NODE" ]; then
-  for candidate in /opt/homebrew/opt/node@24/bin/node /usr/local/opt/node@24/bin/node; do
+  for candidate in "$HOME/.local/myos-node/24/bin/node" /opt/homebrew/opt/node@24/bin/node /usr/local/opt/node@24/bin/node; do
     if [ -x "$candidate" ]; then GUARD_DOG_NODE="$candidate"; break; fi
   done
 fi
