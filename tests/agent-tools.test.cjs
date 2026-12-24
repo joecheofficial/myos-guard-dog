@@ -2,7 +2,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const load=()=>import('../src/agent-tools.js');
 function tempHome(t){const dir=fs.mkdtempSync(path.join(os.tmpdir(),'gd tools '));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return dir;}
 function write(file,text=''){fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,text);}
-const REMOVED='| Extension Identifier | Removal Date | Type |\n|---|---|---|\n'+Array.from({length:60},(_,i)=>`| pub${i}.bad-ext | 12/0${i%9+1}/2026 | Malware |`).join('\n')+'\n| nice.spammy | 12/01/2026 | Spam |\n| Evil.Theme | 11/30/2026 |  Malware  |\n';
+const REMOVED='| Extension Identifier | Removal Date | Type |\n|---|---|---|\n'+Array.from({length:60},(_,i)=>`| pub${i}.bad-ext | 12/0${i%9+1}/2099 | Malware |`).join('\n')+'\n| nice.spammy | 12/01/2026 | Spam |\n| Evil.Theme | 11/30/2099 |  Malware  |\n| Back.Again | 1/5/2020 | Impersonation, Malware |\n';
 // Fake network: advisories keyed by "name@version", registry versions keyed by name.
 function net({vulns={},latest={},fail=[],removed=REMOVED}={}){
  const calls=[];
@@ -35,7 +35,12 @@ test('package specs and MCP launch commands are parsed, and non-registry sources
  assert.equal(m({command:'uvx',args:['--from','zotero-mcp-server==0.18.1','zotero-mcp']},c).name,'zotero-mcp-server');
  assert.equal(m({command:'uv',args:['tool','run','mcp-server-git']},c).ecosystem,'PyPI');
  assert.equal(m({command:'pnpm',args:['dlx','some-mcp']},c).name,'some-mcp');
- for(const none of [{type:'http',url:'https://x'},{command:'node',args:['server.js']},{command:'docker',args:['run','x']},{command:'npx',args:['-y']},null,{command:5}])assert.equal(m(none,c),null);
+ for(const none of [{type:'http',url:'https://x'},{command:'node',args:['server.js']},{command:'docker',args:['run','x']},null,{command:5}])assert.equal(m(none,c),null);
+ // Anything that starts a package we cannot name safely is reported, never guessed.
+ for(const odd of [{command:'npx',args:['-y']},{command:'uvx',args:['--with','requests','mcp-server-git']},{command:'uvx',args:['-p','3.12','pkg']},{command:'npx',args:['--cache','mycache','pkg']},{command:'npx',args:['--registry','https://npm.corp/','@corp/mcp']},{command:'npx',args:['--registry=https://npm.corp/','@corp/mcp']},{command:'npm',args:['exec','localbin']},{command:'npx',args:['pkg@1.x']},{command:'npx',args:['pkg@next']},{command:'uvx',args:['pkg>=1.0']},{command:'npx',args:['./local-server']}])assert.equal(typeof m(odd,c).unresolved,'string',JSON.stringify(odd));
+ assert.equal(m({command:'cmd',args:['/d','/c','npx','-y','@a/b']},c).name,'@a/b');
+ assert.equal(m({command:'npx',args:['--','pkg@1.2.3']},c).version,'1.2.3');
+ assert.equal(m({command:'pnpm',args:['exec','localbin']},c),null);
 });
 
 test('clean computer: everything current gives clear and exit 0',async t=>{
@@ -80,9 +85,12 @@ test('an MCP server run from an installed package is checked at its installed ve
 test('extensions: malware removals are high in VS Code and a name match elsewhere is a prompt; spam is ignored',async t=>{
  const {checkAgentTools,parseRemovedExtensions}=await load(),home=tempHome(t);
  for(const d of ['.vscode/extensions/evil.theme-1.0.0','.vscode/extensions/nice.spammy-2.0.0','.vscode/extensions/good.one-1.2.3-darwin-arm64','.cursor/extensions/pub3.bad-ext-0.0.1'])fs.mkdirSync(path.join(home,d),{recursive:true});
- assert.equal(parseRemovedExtensions(REMOVED).size,61);
+ assert.equal(parseRemovedExtensions(REMOVED).size,62);
+ fs.mkdirSync(path.join(home,'.vscode/extensions/back.again-3.0.0'),{recursive:true});fs.mkdirSync(path.join(home,'.vscode/extensions/pub5.bad-ext-1.0.0'),{recursive:true});
+ write(path.join(home,'.vscode/extensions/.obsolete'),JSON.stringify({'pub5.bad-ext-1.0.0':true}));
  const r=await checkAgentTools(base(home,{fetchImpl:net().fetchImpl}));
- assert.deepEqual(rules(r),['GD-EXTENSION-MALWARE:high','GD-EXTENSION-REMOVED-NAME:medium']);assert.equal(r.coverage.extensions,4);
+ // back.again was installed after its removal date, pub5 is already uninstalled.
+ assert.deepEqual(rules(r),['GD-EXTENSION-MALWARE:high','GD-EXTENSION-REMOVED-NAME:medium','GD-EXTENSION-REMOVED-NAME:medium']);assert.equal(r.coverage.extensions,5);
 });
 
 test('failed lookups are incomplete, never clear; a short removal list is not trusted',async t=>{
@@ -98,12 +106,39 @@ test('failed lookups are incomplete, never clear; a short removal list is not tr
  assert.equal(r.status,'incomplete');
 });
 
-test('odd settings files do not crash the check',async t=>{
- const {checkAgentTools}=await load(),home=tempHome(t);
- write(path.join(home,'.claude.json'),'{broken');
+test('odd settings files do not crash; one that cannot be understood is incomplete, never clear',async t=>{
+ const {checkAgentTools,stripJsonComments}=await load(),home=tempHome(t);
  write(path.join(home,'.cursor/mcp.json'),JSON.stringify({mcpServers:{a:null,b:'x',c:{command:['npx']},d:{command:'npx',args:'nope'}},projects:null,servers:[1,2]}));
- const r=await checkAgentTools(base(home,{fetchImpl:net().fetchImpl}));
- assert.equal(r.status,'clear');assert.match(r.coverage.notes.join(' '),/not plain JSON/);
+ let r=await checkAgentTools(base(home,{fetchImpl:net().fetchImpl}));
+ assert.equal(r.status,'incomplete');assert.match(r.issues[0],/1 MCP server\(s\) start a package that could not be worked out/);
+ fs.rmSync(path.join(home,'.cursor'),{recursive:true});write(path.join(home,'.claude.json'),'{broken');
+ r=await checkAgentTools(base(home,{fetchImpl:net().fetchImpl}));
+ assert.equal(r.status,'incomplete');assert.equal(r.exitCode,2);assert.match(r.issues[0],/could not be understood/);
+ assert.equal(checkAgentTools.length>=0,true);
+ assert.deepEqual(JSON.parse(stripJsonComments('{ // note\n "a": "http://x/*y*/", /* c */ "b": [1,2,], }')),{a:'http://x/*y*/',b:[1,2]});
+});
+
+test('settings with comments are read; ranges are not guessed; private packages stay private',async t=>{
+ const {checkAgentTools}=await load(),home=tempHome(t),root=tempHome(t);
+ write(path.join(root,'.vscode/mcp.json'),'{\n // our servers\n "servers": { "bad": { "command": "npx", "args": ["-y", "was-fine"] }, },\n}');
+ write(path.join(home,'.npmrc'),'@corp:registry=https://npm.corp.example/\n');
+ write(path.join(home,'.cursor/mcp.json'),JSON.stringify({mcpServers:{priv:{command:'npx',args:['-y','@corp/secret-mcp']},gone:{command:'npx',args:['-y','@other/not-public']}}}));
+ const n=net({latest:{'was-fine':'3.0.1'},vulns:{'was-fine@3.0.1':[{id:'MAL-2026-1'}]}});
+ const r=await checkAgentTools(base(home,{roots:[root],fetchImpl:n.fetchImpl}));
+ assert.deepEqual(rules(r),['GD-MCP-MALICIOUS-PACKAGE:high']);
+ assert.equal(n.calls.some(u=>/corp|secret/.test(u)),false,'a private-registry name must not leave the computer');
+ assert.match(r.coverage.notes.join(' '),/private registry in your npm settings/);assert.match(r.coverage.notes.join(' '),/probably a private package/);
+ const missing=await checkAgentTools(base(home,{roots:[path.join(root,'nope')],fetchImpl:n.fetchImpl}));
+ assert.equal(missing.status,'incomplete');
+});
+
+test('the suggested fix is on the release line that is installed, and advisory pages are followed',async t=>{
+ const {checkAgentTools}=await load(),home=tempHome(t);
+ write(path.join(home,'.npm-global/lib/node_modules/mcp-remote/package.json'),JSON.stringify({name:'mcp-remote',version:'1.2.0'}));
+ let page=0;
+ const fetchImpl=async(url,init)=>({ok:true,status:200,json:async()=>{const q=JSON.parse(init.body);if(!q.page_token){page++;return {vulns:[{id:'CVE-A',affected:[{package:{name:'mcp-remote'},ranges:[{events:[{introduced:'1.0.0'},{fixed:'1.2.5'},{introduced:'2.0.0'},{fixed:'2.0.1'}]}]}]}],next_page_token:'t2'};}return {vulns:[{id:'CVE-B',affected:[{package:{name:'mcp-remote'},ranges:[{events:[{introduced:'0'},{fixed:'1.2.2'}]}]}]}]};}});
+ const r=await checkAgentTools(base(home,{fetchImpl}));
+ assert.match(r.findings[0].message,/missing 2 published security fix\(es\)\. Version 1\.2\.5 or later/);
 });
 
 test('CLI: an unknown option exits 2 with one JSON document',t=>{
