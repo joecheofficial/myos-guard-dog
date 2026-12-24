@@ -109,7 +109,8 @@ test('WSL or Docker with the Windows drive mounted checks every user on that dri
 
 test('the scanner source does not match its own rules',async t=>{
  const {checkAgentSkills}=await load(),home=tempHome(t);
- for(const f of ['src/agent-skills.js','README.md','myos-guard-dog.md','CHANGELOG.md'])write(path.join(home,'.claude/skills/guard-dog',f),fs.readFileSync(path.resolve(__dirname,'..',f)));
+ // Repackaged distributions ship fewer documents; check the ones that are present.
+ for(const f of ['src/agent-skills.js','README.md','myos-guard-dog.md','CHANGELOG.md','BRAIN.md'].filter(f=>fs.existsSync(path.resolve(__dirname,'..',f))))write(path.join(home,'.claude/skills/guard-dog',f),fs.readFileSync(path.resolve(__dirname,'..',f)));
  assert.equal(checkAgentSkills({home,...quiet}).status,'clear');
 });
 
