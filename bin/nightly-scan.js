@@ -101,7 +101,7 @@ function performNightly(options) {
     catch (error) { skills = { status: 'incomplete', findings: [], highCount: 0, issues: ['Agent skill check failed: ' + error.message] }; }
     receipt.agentSkills = { status: skills.status, highCount: skills.highCount || 0, findings: skills.findings || [], coverage: skills.coverage, issues: skills.issues || [] };
     receipt.agentSkillsHighCount = (skills.findings || []).filter(f => f.severity === 'high').length;
-    for (const finding of (skills.findings || []).filter(f => f.severity === 'high')) receipt.issues.push(`HIGH agent skill: ${finding.message} Where: ${finding.path}. ${finding.action}`);
+    for (const finding of (skills.findings || []).filter(f => f.severity === 'high')) receipt.issues.push(`HIGH known threat: ${finding.message} Where: ${finding.path}. ${finding.action}`);
     receipt.issues.push(...(skills.issues || []).map(issue => 'Agent skills: ' + issue));
   }
   // Opted-in local pass runs before network-dependent package audits.

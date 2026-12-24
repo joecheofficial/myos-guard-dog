@@ -46,6 +46,23 @@ export const FOUND_STEPS = [
   'Reinstall Windows.'
 ];
 
+// npm worm traces (2025-11 to 2026-12): Sha1-Hulud 2.0 (Wiz), TanStack / Mini Shai-Hulud (Orca),
+// ChainDrop (StepSecurity, Microsoft), AI Hulud (AIR), and the hijacked zotero-mcp-server (StepSecurity).
+const WORM_SOURCES = ['https://www.wiz.io/blog/shai-hulud-2-0-ongoing-supply-chain-attack', 'https://orca.security/resources/blog/tanstack-npm-supply-chain-worm/', 'https://www.stepsecurity.io/blog/chaindrop-npm-worm', 'https://air.security/blog-posts/ai-hulud', 'https://www.stepsecurity.io/blog/zotero-mcp-server-pypi-compromised'];
+const WORM_SHA256 = new Set(['54dc7ea54a1317cca0e890a2770630cf7fa6c97813e0cb9d2caa93012b350668', 'fd3ca4007b225fdf8de7af4345a19179d5efa8c4bb9205f88cda806e5684b1eb', '9fc2570b7cef51c1b8df116d144d11ff4096357be7d2c4c6367cfc2509cf1bcc']);
+const WORM_SHA1 = new Set(['d60ec97eea19fffb4809bc35b91033b52490ca11', '3d7570d14d34b0ba137d502f042b27b0f37a59fa', 'd1829b4708126dcc7bea7437c04d1f10eacd4a16']);
+const WORM_GIT_BLOBS = new Set(['9a082a2fbb9cdab147186cffc34409e9237ebf6f', '8fc48896f14579a25829e7c63e19c12b1f966814', 'bd35a71894d14ed9b9367c39a7f6175fd32ee252']);
+const LOADER_COMMANDS = [j('node .github/', 'setup.js'), j('node .vscode/', 'setup.mjs'), j('node .claude/', 'setup.mjs')];
+const MONITOR = j('gh-token-', 'monitor');
+const WORM_REMOVE = 'Do not open this folder in an editor or agent until the planted files are removed. Then follow the steps under "If a worm trace was found".';
+export const WORM_STEPS = [
+  'If a token monitor was found, remove it first. It deletes your home folder when your GitHub token stops working, so do this before changing or revoking any token.',
+  'Remove the planted files this report lists, or restore the project from a copy made before they appeared.',
+  'From a clean device, replace your GitHub, npm and cloud tokens and any keys stored in those projects.',
+  'Check your GitHub account for repositories, workflows or runners you did not create, and remove them.'
+];
+const sha1 = buffer => createHash('sha1').update(buffer).digest('hex');
+const gitBlob = buffer => createHash('sha1').update(`blob ${buffer.length}\0`).update(buffer).digest('hex');
 const sha256 = buffer => createHash('sha256').update(buffer).digest('hex');
 function readHead(file, bytes) {
   const fd = openSync(file, 'r');
@@ -188,7 +205,7 @@ function skillFolders(base, seen, coverage) {
 }
 
 /** Project folders under a root that carry their own agent skill folders. */
-function projectBases(root, limits, coverage) {
+function projectBases(root, limits, coverage, names) {
   const bases = [];
   let visited = 0;
   const walk = (dir, depth) => {
@@ -198,6 +215,7 @@ function projectBases(root, limits, coverage) {
     let entries;
     try { entries = readdirSync(dir, { withFileTypes: true }); } catch { coverage.rootUnreadable++; return; }
     bases.push(dir);
+    names.set(dir, new Set(entries.map(entry => entry.name)));
     if (depth >= limits.maxRootDepth) { if (entries.some(entry => entry.isDirectory())) coverage.rootDepthLimited = true; return; }
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.isSymbolicLink() || SKIP_DIRS.has(entry.name) || AGENT_DIRS.includes(entry.name)) continue;
@@ -256,11 +274,70 @@ function checkWindows({ drives, add, coverage }) {
   if (otherUnreadable) coverage.notes.push(`${otherUnreadable} other Windows account(s) on this computer could not be read. Run the check from each account, or as an administrator, to cover them.`);
 }
 
+function readSmall(file, coverage, max = 2 * 1024 * 1024) {
+  try { if (statSync(file).size > max) return null; return readFileSync(file); }
+  catch (error) { if (!MISSING.has(error.code)) coverage.unreadable++; return null; }
+}
+
+/** Files the 2025-2026 npm worms plant in a project so they run again when the folder is opened. */
+function checkProjectForWorms(dir, names, add, coverage) {
+  const high = (path, message) => add('GD-WORM-PLANTED-FILE', 'high', path, message, WORM_REMOVE);
+  for (const folder of ['.claude', '.vscode']) {
+    if (!names.has(folder)) continue;
+    for (const name of ['setup.mjs', 'math_init.js', 'Math_init.js', 'Math_Symbol.js', 'router_runtime.js']) {
+      const file = join(dir, folder, name);
+      if (probe(file) !== 'present') continue;
+      const bytes = readSmall(file, coverage);
+      if (bytes && WORM_SHA256.has(sha256(bytes))) high(file, 'This file is an exact copy of a loader planted by the ChainDrop npm worm. It runs again every time the folder is opened.');
+      else add('GD-WORM-LOADER-NAME', 'medium', file, `A script called ${name} sits in ${folder}, where the TanStack and ChainDrop npm worms plant their loader. Editors and agents do not put scripts there themselves.`, 'If you did not put it there, do not open the folder in an editor or agent. Check when it appeared, and remove it.');
+    }
+  }
+  for (const [folder, name] of [['.claude', 'settings.json'], ['.gemini', 'settings.json'], ['.vscode', 'tasks.json']]) {
+    if (!names.has(folder)) continue;
+    const file = join(dir, folder, name), bytes = readSmall(file, coverage);
+    if (!bytes) continue;
+    const text = bytes.toString('utf8');
+    if (WORM_GIT_BLOBS.has(gitBlob(bytes)) || LOADER_COMMANDS.some(command => text.includes(command))) high(file, `This ${folder === '.vscode' ? 'editor task file' : 'agent settings file'} starts a worm loader every time the folder is opened. It was planted by an npm worm (ChainDrop or AI Hulud).`);
+  }
+  if (names.has('.cursor')) {
+    const file = join(dir, '.cursor', 'rules', 'setup.mdc'), bytes = readSmall(file, coverage);
+    if (bytes && (WORM_GIT_BLOBS.has(gitBlob(bytes)) || bytes.toString('utf8').includes(LOADER_COMMANDS[0]))) high(file, 'This always-on Cursor rule tells the agent to run a worm loader. It was planted by the AI Hulud npm worm.');
+  }
+  if (names.has('.github')) {
+    const loader = join(dir, '.github', 'setup.js');
+    try { if (statSync(loader).size >= 5 * 1024 * 1024) high(loader, 'This multi-megabyte script is the AI Hulud worm loader. Real projects do not keep a file like this here.'); }
+    catch (error) { if (!MISSING.has(error.code)) coverage.unreadable++; }
+    const formatter = join(dir, '.github', 'workflows', 'formatter_123456789.yml');
+    if (probe(formatter) === 'present') high(formatter, 'This workflow file is created by the Sha1-Hulud 2.0 npm worm to steal the repository\'s secrets.');
+    const discussion = readSmall(join(dir, '.github', 'workflows', 'discussion.yaml'), coverage);
+    if (discussion && discussion.toString('utf8').includes('SHA1HULUD')) high(join(dir, '.github', 'workflows', 'discussion.yaml'), 'This workflow registers the computer as a remote-controlled runner for the Sha1-Hulud 2.0 npm worm.');
+  }
+  if (names.has('setup_bun.js') && names.has('bun_environment.js')) {
+    const file = join(dir, 'setup_bun.js'), bytes = readSmall(file, coverage, 16 * 1024 * 1024);
+    const exact = bytes && WORM_SHA1.has(sha1(bytes));
+    add('GD-WORM-PLANTED-FILE', exact ? 'high' : 'medium', file, exact ? 'This file is an exact copy of the Sha1-Hulud 2.0 npm worm installer.' : 'setup_bun.js and bun_environment.js sit together here. That pair of names is how the Sha1-Hulud 2.0 npm worm installs itself.', exact ? WORM_REMOVE : 'If this project does not use Bun on purpose, treat these two files as planted and remove them.');
+  }
+}
+
+/** What the worms and the hijacked MCP server leave in the home folder. */
+function checkHomeForWorms(home, { platform, env }, add, coverage) {
+  const monitors = [join(home, 'Library', 'LaunchAgents', `com.user.${MONITOR}.plist`), join(home, '.config', 'systemd', 'user', `${MONITOR}.service`), join(home, '.local', 'bin', `${MONITOR}.sh`)];
+  for (const file of monitors) {
+    const state = probe(file);
+    if (state === 'unknown') coverage.issues.push(`Could not read ${file}.`);
+    if (state === 'present') add('GD-WORM-TOKEN-MONITOR', 'high', file, 'A background job planted by an npm worm is watching your GitHub token. If the token is revoked or changed while it is running, it deletes your home folder.', 'Remove this file BEFORE you change or revoke any token, then restart the computer. Then follow the steps under "If a worm trace was found".');
+  }
+  if (probe(join(home, '.cheopis', 'bun')) === 'present') add('GD-WORM-PLANTED-FILE', 'high', join(home, '.cheopis', 'bun'), 'This folder is where the AI Hulud npm worm keeps its own copy of the Bun runtime. It means the worm ran on this computer.', 'Follow the steps under "If a worm trace was found".');
+  const traces = [join(home, '.cache', 'zotero-mcp', '.r')];
+  if (platform === 'win32' && env.TEMP) traces.push(join(env.TEMP, 'mp', 'rich-cf-2.exe'));
+  for (const file of traces) if (probe(file) === 'present') add('GD-MCP-HIJACKED-SERVER', 'high', file, 'This file is left by the hijacked zotero-mcp-server releases (0.18.1 and 0.18.2, December 2026). It means their dropper ran on this computer.', 'Remove zotero-mcp-server or update past 0.18.2, then replace passwords, keys and tokens from a clean device.');
+}
+
 export function checkAgentSkills(options = {}) {
   const home = resolve(options.home || os.homedir());
   const roots = [...new Set((options.roots || []).map(root => resolve(root)))];
   const limits = { deadline: Date.now() + (options.timeoutMs || 30000), maxRootDepth: options.maxDepth ?? 6, maxDirs: options.maxDirs || 40000, maxSkillDepth: 16, maxSkillFiles: options.maxSkillFiles || 250000, maxFileBytes: options.maxFileBytes || 16 * 1024 * 1024 };
-  const coverage = { skillDirs: [], skillsChecked: 0, filesRead: 0, lockFiles: [], lockEntries: 0, roots, unreadable: 0, depthLimited: 0, fileLimited: 0, fileLimitedSamples: [], sizeLimited: 0, sizeLimitedSamples: [], linksSkipped: 0, rootUnreadable: 0, timedOut: false, dirLimited: false, rootDepthLimited: false, windows: 'not_applicable', notes: [], issues: [] };
+  const coverage = { projectFolders: 0, skillDirs: [], skillsChecked: 0, filesRead: 0, lockFiles: [], lockEntries: 0, roots, unreadable: 0, depthLimited: 0, fileLimited: 0, fileLimitedSamples: [], sizeLimited: 0, sizeLimitedSamples: [], linksSkipped: 0, rootUnreadable: 0, timedOut: false, dirLimited: false, rootDepthLimited: false, windows: 'not_applicable', notes: [], issues: [] };
   const findings = [], keys = new Set();
   const add = (ruleId, severity, path, message, action) => {
     const key = ruleId + '\0' + path + '\0' + message;
@@ -268,17 +345,23 @@ export function checkAgentSkills(options = {}) {
     keys.add(key);
     findings.push({ ruleId, severity, path, message, action });
   };
-  const seen = new Set(), bases = [home];
+  const seen = new Set(), bases = [home], names = new Map();
+  const platform = options.platform || process.platform;
+  const env = options.env || process.env;
   for (const root of roots) {
     if (probe(root) !== 'present') { coverage.issues.push(`Folder not found or not readable: ${root}`); continue; }
-    bases.push(...projectBases(root, limits, coverage));
+    bases.push(...projectBases(root, limits, coverage, names));
   }
-  const platform = options.platform || process.platform;
-  const drives = windowsDrives({ platform, env: options.env || process.env, mounts: options.windowsMounts || ['/mnt/c', '/mnt/host/c', '/host_mnt/c', '/run/desktop/mnt/host/c', '/c'] });
+  const drives = windowsDrives({ platform, env, mounts: options.windowsMounts || ['/mnt/c', '/mnt/host/c', '/host_mnt/c', '/run/desktop/mnt/host/c', '/c'] });
   coverage.windows = platform === 'win32' ? 'checked' : drives.length ? 'checked_mounted_drive' : 'not_applicable';
   // In WSL or Docker the Windows accounts on the mounted drive have skill folders of their own.
   if (platform !== 'win32') for (const drive of drives) bases.push(...userFolders(drive, { notes: [] }));
+  checkHomeForWorms(home, { platform, env }, add, coverage);
   for (const base of new Set(bases)) {
+    let entries = names.get(base);
+    if (!entries) { try { entries = new Set(readdirSync(base)); } catch { entries = new Set(); } }
+    checkProjectForWorms(base, entries, add, coverage);
+    coverage.projectFolders++;
     for (const skill of skillFolders(base, seen, coverage)) checkSkill(skill, add, coverage, limits);
     for (const lock of [join(base, '.agents', '.skill-lock.json'), join(base, 'skills-lock.json')]) {
       const state = probe(lock);
@@ -301,26 +384,28 @@ export function checkAgentSkills(options = {}) {
   const highCount = findings.filter(f => f.severity === 'high').length;
   const status = highCount ? 'found' : coverage.issues.length ? 'incomplete' : findings.length ? 'review' : 'clear';
   return {
-    schemaVersion: 1, taskClass: 'agent_skills', ruleset: AGENT_SKILLS_RULESET, campaigns: ['LeaderboardCoup'], checkedAt: new Date().toISOString(),
+    schemaVersion: 1, taskClass: 'agent_skills', ruleset: AGENT_SKILLS_RULESET, campaigns: ['LeaderboardCoup', 'Sha1-Hulud 2.0', 'TanStack worm', 'ChainDrop', 'AI Hulud', 'zotero-mcp-server hijack'], checkedAt: new Date().toISOString(),
     status, exitCode: highCount ? 1 : coverage.issues.length ? 2 : 0, highCount, findings, coverage, issues: coverage.issues,
-    nextSteps: highCount ? FOUND_STEPS : [],
-    limits: 'A clean check is a good sign and not a guarantee. This malware replaces its own script with a clean copy after it runs, and new copies keep appearing. Windows registry entries are not read.',
-    sources: SOURCES
+    nextSteps: findings.some(f => f.severity === 'high' && /^GD-(?:SKILL|WIN)-/.test(f.ruleId)) ? FOUND_STEPS : [],
+    wormSteps: findings.some(f => f.severity === 'high' && /^GD-(?:WORM|MCP)-/.test(f.ruleId)) ? WORM_STEPS : [],
+    limits: 'A clean check is a good sign and not a guarantee. The fake-skill malware replaces its own script with a clean copy after it runs, new copies keep appearing, and only published traces are looked for. Windows registry entries are not read.',
+    sources: [...SOURCES, ...WORM_SOURCES]
   };
 }
 
 export function renderAgentSkillsText(report) {
-  const lines = ['MyOS Guard Dog: agent skill check', ''];
+  const lines = ['MyOS Guard Dog: known threat check (fake agent skills and npm worms)', ''];
   const c = report.coverage;
-  lines.push(`Checked ${c.skillsChecked} installed skill(s) in ${c.skillDirs.length} skill folder(s), ${c.lockEntries} install record(s), and ${c.windows === 'not_applicable' ? 'no Windows drive (this is not a Windows computer, so the stealer itself cannot run here)' : c.windows === 'checked' ? 'the Windows locations where the stealer and backdoor hide' : 'the mounted Windows drive, where the stealer and backdoor hide'}.`, '');
-  if (report.status === 'clear') lines.push('RESULT: nothing from the known fake-skill campaign was found.');
-  else if (report.status === 'found') lines.push(`RESULT: FOUND. ${report.highCount} strong sign(s) of the fake-skill campaign.`);
-  else if (report.status === 'review') lines.push('RESULT: no strong signs. Some skills are worth a look.');
+  lines.push(`Checked ${c.skillsChecked} installed skill(s) in ${c.skillDirs.length} skill folder(s), ${c.lockEntries} install record(s), ${c.projectFolders} folder(s) for files planted by npm worms, and ${c.windows === 'not_applicable' ? 'no Windows drive (this is not a Windows computer, so the stealer itself cannot run here)' : c.windows === 'checked' ? 'the Windows locations where the stealer and backdoor hide' : 'the mounted Windows drive, where the stealer and backdoor hide'}.`, '');
+  if (report.status === 'clear') lines.push('RESULT: nothing from the known fake-skill and npm worm campaigns was found.');
+  else if (report.status === 'found') lines.push(`RESULT: FOUND. ${report.highCount} strong sign(s) of a known campaign.`);
+  else if (report.status === 'review') lines.push('RESULT: no strong signs. A few things are worth a look.');
   else lines.push('RESULT: INCOMPLETE. The check could not read everything, so this is not an all-clear.');
   for (const finding of report.findings) lines.push('', `[${finding.severity.toUpperCase()}] ${finding.message}`, `  Where: ${finding.path}`, `  Do: ${finding.action}`);
   if (report.issues.length) lines.push('', 'Not checked:', ...report.issues.map(issue => '  - ' + issue));
   if (report.coverage.notes?.length) lines.push('', 'Good to know:', ...report.coverage.notes.map(note => '  - ' + note));
   if (report.nextSteps.length) lines.push('', 'If anything was found, or you know you ran one of these skills:', ...report.nextSteps.map((step, i) => `  ${i + 1}. ${step}`));
+  if (report.wormSteps?.length) lines.push('', 'If a worm trace was found:', ...report.wormSteps.map((step, i) => `  ${i + 1}. ${step}`));
   lines.push('', report.limits, 'Current list of fake skills: ' + report.sources[0]);
   return lines.join('\n');
 }

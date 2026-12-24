@@ -125,6 +125,8 @@ It reads, and never changes, four things:
 
 Checks 3 and 4 run on Windows and on a Windows drive mounted into WSL or Docker. On a Mac or standalone Linux the stealer does not run, but the skill should still be removed. Strong signs exit 1 and print what to do: disconnect, sign out everywhere from a clean device and then change passwords, replace keys and tokens, move crypto to a new wallet, reinstall Windows. Unreadable folders exit 2. A clean check is a good sign and not a guarantee: the malware replaces its own script with a clean copy after it runs, and new copies keep appearing. The nightly run includes this check for the configured folders; set `"agentSkillsCheck": false` in the Guard Dog config to leave it out.
 
+The same command (also available as `myos-guard-dog threats`) looks for what the 2025 and 2026 npm worms leave behind, in your home folder and the folders you name: the GitHub token monitor that deletes your home folder if the token is revoked (remove it before changing any token), loader scripts and start-up hooks planted in `.claude`, `.gemini`, `.cursor`, `.vscode` and `.github`, the Sha1-Hulud 2.0 workflow files, and the marker left by the hijacked `zotero-mcp-server` releases. Exact copies and worm commands are strong signs. A matching file name alone is only a prompt to look.
+
 Before installing any skill, install from the publisher's own GitHub page and read SKILL.md and its scripts first. Install counts, rankings and "Safe" badges were all beaten by this campaign.
 
 ## Node.js runtime advisories
