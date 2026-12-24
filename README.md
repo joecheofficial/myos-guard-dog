@@ -107,6 +107,26 @@ Read `scannedDependencyCount`, `deferredDependencyCount`, `budgetExhausted` and 
 
 Nightly receipts add `scannedDependencyCount`, `coverage.deferredDependencies`, `budgetStops`, `timeouts` and `runnerFailure` when applicable. Progress is local under `~/.guardog/data/scan-progress/`; there is no automatic student telemetry. If a Node upgrade removes the running executable, the scan stops further launches and asks for Node 22/24 verification followed by `myos-guard-dog doctor --repair`. Review recurring failures with `myos-guard-dog doctor --json` and the latest nightly receipt. Do not share `.env` or API keys.
 
+## Agent skill check
+
+Fake skills for AI coding agents (Claude Code, Cursor, Codex, Gemini and others) can carry malware. In December 2026 about 10,000 of them flooded skills.sh and dropped a Windows password stealer (the LeaderboardCoup campaign, reported by JFrog, Vercel and Snyk). This check looks for what that campaign leaves behind:
+
+```bash
+myos-guard-dog skills
+myos-guard-dog skills "<project folder>" --json
+```
+
+It reads, and never changes, four things:
+
+1. Where your skills came from: install records pointing at a surge.sh or other throwaway site, at a repository on the published list, or at a recently installed repository ending in `-kit` that you should compare with the JFrog list.
+2. Skill folders (`.agents`, `.claude`, `.cursor`, `.codex`, `.opencode`, `.gemini`, in your home folder and inside the folders you name) that carry their own `node_modules`, the fake helper packages, the packed payload or its markers.
+3. The password stealer under `%LOCALAPPDATA%\Microsoft\Windows\ICM`.
+4. The backdoor posing as `RuntimeBroker.exe` under `C:\ProgramData\Windows\Microsoft`.
+
+Checks 3 and 4 run on Windows and on a Windows drive mounted into WSL or Docker. On a Mac or standalone Linux the stealer does not run, but the skill should still be removed. Strong signs exit 1 and print what to do: disconnect, sign out everywhere from a clean device and then change passwords, replace keys and tokens, move crypto to a new wallet, reinstall Windows. Unreadable folders exit 2. A clean check is a good sign and not a guarantee: the malware replaces its own script with a clean copy after it runs, and new copies keep appearing. The nightly run includes this check for the configured folders; set `"agentSkillsCheck": false` in the Guard Dog config to leave it out.
+
+Before installing any skill, install from the publisher's own GitHub page and read SKILL.md and its scripts first. Install counts, rankings and "Safe" badges were all beaten by this campaign.
+
 ## Node.js runtime advisories
 
 Package scans cannot see a vulnerable Node.js itself. The October 2026 Node security releases (a Brotli decoder out-of-bounds write reachable through `fetch()`, TLS hostname bypasses and a `dns.resolve` truncation) affected every installed Node on a machine whose packages all scanned clean. The runtime check closes that gap:

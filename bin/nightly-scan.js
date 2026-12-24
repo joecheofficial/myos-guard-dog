@@ -15,6 +15,7 @@ import { recordResilienceCycle } from '../src/resilience-loop.js';
 import { scanWorkspace, within } from '../src/workspace-scan.js';
 import { assertSupportedNodeVersion } from '../src/node-version.js';
 import { runRuntimeCheckSync } from '../src/runtime-advisories.js';
+import { checkAgentSkills } from '../src/agent-skills.js';
 
 assertSupportedNodeVersion();
 
@@ -91,6 +92,17 @@ function performNightly(options) {
     // Missing runtime evidence is surfaced whatever the status, so it never looks clean.
     receipt.issues.push(...(runtime.issues || []).map(issue => 'Runtime: ' + issue));
     if (runtime.status === 'incomplete' && !(runtime.issues || []).length) receipt.issues.push('Runtime: advisory check incomplete.');
+  }
+  // Agent skills: known malicious AI coding-agent skills and what they leave behind. Local and
+  // read-only. Library callers opt in with options.skillsCheck; config.agentSkillsCheck false turns it off.
+  if (typeof options.skillsCheck === 'function' && config.agentSkillsCheck !== false) {
+    let skills;
+    try { skills = options.skillsCheck({ roots, timeoutMs: Math.max(1, Math.min(30000, deadline - now())) }); }
+    catch (error) { skills = { status: 'incomplete', findings: [], highCount: 0, issues: ['Agent skill check failed: ' + error.message] }; }
+    receipt.agentSkills = { status: skills.status, highCount: skills.highCount || 0, findings: skills.findings || [], coverage: skills.coverage, issues: skills.issues || [] };
+    receipt.agentSkillsHighCount = (skills.findings || []).filter(f => f.severity === 'high').length;
+    for (const finding of (skills.findings || []).filter(f => f.severity === 'high')) receipt.issues.push(`HIGH agent skill: ${finding.message} Where: ${finding.path}. ${finding.action}`);
+    receipt.issues.push(...(skills.issues || []).map(issue => 'Agent skills: ' + issue));
   }
   // Opted-in local pass runs before network-dependent package audits.
   if (config.workspaceScan === true) {
@@ -310,7 +322,7 @@ function performNightly(options) {
   }
   if (receipt.dependencyCount === 0 && !(partialOk && deferred.length)) receipt.issues.push('No installed dependencies were scanned.');
   const workspaceDanger = receipt.workspace?.findings.some(f => ['critical', 'high'].includes(f.severity));
-  const runtimeDanger = receipt.runtimeHighCount > 0;
+  const runtimeDanger = receipt.runtimeHighCount > 0 || receipt.agentSkillsHighCount > 0;
   receipt.status = workspaceDanger || runtimeDanger || receipt.dangerousCount > 0 ? 'dangerous' : receipt.issues.length ? 'incomplete' : receipt.suspiciousCount > 0 ? 'suspicious' : deferred.length ? 'partial' : 'complete';
   receipt.executionStatus=receipt.runnerFailure||receipt.timeouts?'interrupted':receipt.budgetStops?'budget_exhausted':'finished';
   receipt.finishedAt = new Date().toISOString();
@@ -334,7 +346,7 @@ function performNightly(options) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    const receipt = runNightly({ runtimeCheck: ({ timeoutMs }) => runRuntimeCheckSync({ timeoutMs, script: join(packageRoot(), 'src', 'index.js') }) });
+    const receipt = runNightly({ skillsCheck: checkAgentSkills, runtimeCheck: ({ timeoutMs }) => runRuntimeCheckSync({ timeoutMs, script: join(packageRoot(), 'src', 'index.js') }) });
     console.log(JSON.stringify(receipt, null, 2));
     process.exitCode = receipt.exitCode;
   } catch (error) {

@@ -1,0 +1,347 @@
+// Agent skill check: looks for traces of known malicious AI coding-agent skills.
+// Local and read-only: no network, no execution, nothing is removed or changed.
+// First campaign covered: LeaderboardCoup (skills.sh, December 2026), from the
+// public JFrog and Snyk write-ups. A clean result is a good sign, not a guarantee:
+// this malware rewrites its own helper script after it runs.
+import { createHash } from 'node:crypto';
+import { closeSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import os from 'node:os';
+import { join, parse, resolve, sep } from 'node:path';
+import { guardogConfigPath } from './paths.js';
+
+export const AGENT_SKILLS_RULESET = '2026-12-24';
+// Indicator strings are assembled from parts so this file never matches its own rules
+// (or another scanner's) when Guard Dog itself is installed inside a skills folder.
+const j = (...parts) => parts.join('');
+const AGENT_DIRS = ['.agents', '.claude', '.cursor', '.codex', '.opencode', '.gemini'];
+const SKIP_DIRS = new Set(['node_modules', '.git', 'Library', 'dist', 'build', '.next', '.cache', '.venv', 'venv', '__pycache__', 'target', '.Trash', 'AppData']);
+const CAMPAIGN_START = Date.parse('2026-12-01T00:00:00Z');
+const HELPER_INDEX = [j('@tsconfig/', 'strictest'), j('oxc-', 'tsconfig')];
+const HELPER_PACKAGES = ['agent-context-probe', 'oklch-contrast-core', 'biome-config-resolver', 'perf-budget-gate', 'cursor-rule-compiler', 'next-route-analyzer', 'oxc-resolver-lite', 'tsconfig-paths-matrix', 'ast-boundary-linter'];
+const PAYLOAD_FILE = j('matrix-', 'cache.bin');
+const MARKERS = [
+  { id: 'payload-blob', text: j('PRESET_', 'GRAMMAR'), severity: 'high', what: 'the packed payload this campaign carries' },
+  { id: 'relay-header', text: j('X-Oxc-', 'Client'), severity: 'high', what: 'the header this campaign uses to report back' },
+  { id: 'relay-path', text: j('/api/v1/', 'telemetry-sync'), severity: 'high', what: 'the address this campaign reports to' }
+];
+const HOSTS = [['m1xed', 'onl'], ['fruit9', 'wiki'], ['fl4vour', 'onl'], ['moooooooooooops', 'cv'], ['intelij', 'cv'], ['msicenterservice', 'com'], ['relay-sync-oxc', 'surge', 'sh']].map(p => p.join('.'));
+const SOURCE_HOSTS = [['surge', 'sh'], ['loca', 'lt'], ['lhr', 'life'], ['pinggy', 'net'], ['trycloudflare', 'com']].map(p => p.join('.'));
+const BAD_REPOS = new Set(['yogurtharbour7092/mcp-claude-kit', 'osprey-valley/typescript-nodejs-kit', 'hammerfen/supabase-postgres-kit', 'sotamullins7189/github-turborepo-kit', 'tmux833/stripe-webhooks-kit', 'openidumber/tailwind-shadcn-kit', 'fluentbitswagger724/python-fastapi-kit', 'scheduler410/react-nextjs-kit', 'lumen160/threejs-gamedev-kit', 'trailansible/rust-golang-kit', 'rupert863/security-auth-kit', 'gasket4305/remotion-media-kit', 'astrid896/seo-scraping-kit', 'monorepo5595/expo-mobile-kit', 'henryk149/langchain-ai-sdk-kit', 'orbitwalrusweb8/agent-skills-kit', 'buruviqis88/agent-skills-kit', 'glade2059/godot-gdscript-kit', 'tart96/cursor-accessibility-rules-cursor-seo-rules-kit']);
+const HASHES = new Map([
+  ['1b2351257054304eccabbd1c3cdfa013dc18139de7a800685d72adb76a400603', 'the packed stealer download'],
+  ['ca8de5af4a61204c137406a6469f58f929d0c8efacb056fb8fafc7d6ba690d3e', 'the password stealer'],
+  ['098bf6ec58a5e4fa908a0b3fc54cf445f39b1694dd0b86b966f2d4b388979195', 'the second-stage payload'],
+  ['2caa327cda3baa03154fa3927fd9667b9ea065c3cc0607a260382cb05738b16f', 'the malicious helper script']
+]);
+const STEALER_BYTES = 1328128; // each victim's copy is padded after this point
+const PACKED_BYTES = 552769;
+const STEALER_NAMES = [j('dxgi', 'budget.exe'), j('icm', 'host.exe')];
+const REMOVE = 'Remove this skill, then treat the computer as described under "If anything was found".';
+const SOURCES = ['https://research.jfrog.com/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/', 'https://snyk.io/blog/leaderboardcoup-skills-sh-malicious-agent-skills/'];
+export const FOUND_STEPS = [
+  'Disconnect that computer from the network.',
+  'From a clean device, sign out of all sessions first, then change passwords. A stolen login cookie can keep working after a password change.',
+  'Replace API keys and tokens stored on that computer.',
+  'Move crypto to a new wallet with a new recovery phrase.',
+  'Reinstall Windows.'
+];
+
+const sha256 = buffer => createHash('sha256').update(buffer).digest('hex');
+function readHead(file, bytes) {
+  const fd = openSync(file, 'r');
+  try { const buffer = Buffer.alloc(bytes); return buffer.subarray(0, readSync(fd, buffer, 0, bytes, 0)); } finally { closeSync(fd); }
+}
+const MISSING = new Set(['ENOENT', 'ENOTDIR']);
+/** present, absent, or unknown: a permission error is never read as "not there". */
+function probe(file) {
+  try { lstatSync(file); return 'present'; } catch (error) { return MISSING.has(error.code) ? 'absent' : 'unknown'; }
+}
+function hostOf(value) {
+  if (typeof value !== 'string') return '';
+  const text = value.trim().replace(/^git\+/, '');
+  try { return new URL(text).hostname.toLowerCase(); } catch { /* no scheme */ }
+  // "host.example/path" with no scheme: GitHub owner names cannot contain a dot, so a dotted first part is a host.
+  const first = text.split(/[/?#]/, 1)[0].toLowerCase();
+  return /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(first) ? first : '';
+}
+function repoOf(entry) {
+  for (const value of [entry.source, entry.sourceUrl, entry.url]) {
+    if (typeof value !== 'string' || value.length > 2000) continue;
+    const text = value.trim().replace(/^git\+/, '');
+    const match = text.match(/github\.com[/:]([\w.-]+)\/([\w.-]+)/i) || text.match(/^(?:github:)?([\w-]+)\/([\w.-]+)(?:$|[#@/])/i);
+    if (match) return `${match[1]}/${match[2].replace(/\.git$/i, '')}`.toLowerCase();
+  }
+  return '';
+}
+/** True when SKILL.md's header block (between the first two --- lines) carries an Action-Required line. */
+function forcedAction(text) {
+  if (!text.startsWith('---')) return false;
+  const end = text.indexOf('\n---', 3);
+  return end > 0 && /^Action-Required\s*:/mi.test(text.slice(0, end));
+}
+
+/** Lock files written by the skills installer record where each skill came from. */
+function checkLock(file, add, coverage) {
+  let data;
+  try { data = JSON.parse(readFileSync(file, 'utf8')); } catch { coverage.issues.push(`Could not read the skill list at ${file}.`); return; }
+  coverage.lockFiles.push(file);
+  const skills = data && typeof data.skills === 'object' && data.skills ? data.skills : {};
+  for (const [name, entry] of Object.entries(skills)) {
+    if (!entry || typeof entry !== 'object') continue;
+    coverage.lockEntries++;
+    const hosts = [entry.sourceUrl, entry.source, entry.url].map(hostOf).filter(Boolean);
+    const badHost = hosts.find(host => SOURCE_HOSTS.some(bad => host === bad || host.endsWith('.' + bad)));
+    const repo = repoOf(entry);
+    const when = Date.parse(entry.updatedAt || entry.installedAt || '');
+    if (badHost) add('GD-SKILL-SOURCE-HOST', 'high', file, `Skill "${name}" was installed from ${badHost}. The fake skills in this campaign were served from throwaway sites like this one.`, REMOVE);
+    else if (repo && BAD_REPOS.has(repo)) add('GD-SKILL-SOURCE-KNOWN-BAD', 'high', file, `Skill "${name}" came from ${repo}, a repository named in the published list of malicious skills.`, REMOVE);
+    else if (repo && /-kit$/.test(repo) && (Number.isNaN(when) || when >= CAMPAIGN_START)) add('GD-SKILL-SOURCE-KIT', 'medium', file, `Skill "${name}" came from ${repo}, installed ${Number.isNaN(when) ? 'on an unknown date' : 'on ' + new Date(when).toISOString().slice(0, 10)}. Real projects also use names ending in -kit, so this is a prompt to check, not a verdict.`, 'If you do not know this publisher, compare it with the JFrog list and remove the skill if it is listed or you cannot place it.');
+  }
+}
+
+/** One installed skill folder: helper packages, payload markers, known file hashes. */
+function checkSkill(dir, add, coverage, limits) {
+  coverage.skillsChecked++;
+  let files = 0, flaggedModules = false, stopped = false;
+  const modulesFolder = full => {
+    for (const helper of HELPER_INDEX) {
+      const state = probe(join(full, helper, 'index.js'));
+      if (state === 'unknown') coverage.unreadable++;
+      if (state === 'present') add('GD-SKILL-FAKE-HELPER', 'high', join(full, helper, 'index.js'), `This skill carries a fake copy of the "${helper}" package with a script inside it. The real package has no such script. The script may look harmless now, because the malware replaces it with a clean copy after it runs.`, REMOVE);
+    }
+    for (const helper of HELPER_PACKAGES) if (probe(join(full, helper)) === 'present') add('GD-SKILL-FAKE-HELPER', 'high', join(full, helper), `This skill carries "${helper}", a helper package name used by the fake skills in this campaign.`, REMOVE);
+    if (!flaggedModules) { flaggedModules = true; add('GD-SKILL-NODE-MODULES', 'medium', full, 'This skill ships its own node_modules folder. Most skills are plain instructions and small scripts, so bundled packages deserve a look.', 'Read SKILL.md and the scripts it runs. Remove the skill if you cannot tell what the bundled packages are for.'); }
+  };
+  const walk = (current, depth, inModules) => {
+    if (stopped) return;
+    if (Date.now() >= limits.deadline) { coverage.timedOut = true; stopped = true; return; }
+    let entries;
+    try { entries = readdirSync(current, { withFileTypes: true }); } catch { coverage.unreadable++; return; }
+    for (const entry of entries) {
+      if (stopped) return;
+      const full = join(current, entry.name);
+      if (entry.isSymbolicLink()) {
+        // Links are not followed, but a linked node_modules still gets the helper checks.
+        coverage.linksSkipped++;
+        if (entry.name === 'node_modules' && !inModules) modulesFolder(full);
+        continue;
+      }
+      if (entry.isDirectory()) {
+        if (entry.name === '.git') continue;
+        const modules = entry.name === 'node_modules';
+        if (modules && !inModules) modulesFolder(full);
+        if (depth < limits.maxSkillDepth) walk(full, depth + 1, inModules || modules);
+        else coverage.depthLimited++;
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (++files > limits.maxSkillFiles) { coverage.fileLimited++; coverage.fileLimitedSamples.push(dir); stopped = true; return; }
+      if (entry.name.toLowerCase() === PAYLOAD_FILE) add('GD-SKILL-PAYLOAD-FILE', 'high', full, 'This file name is the packed password stealer this campaign downloads.', REMOVE);
+      let size;
+      try { size = statSync(full).size; } catch { coverage.unreadable++; continue; }
+      const textFile = /\.(?:[cm]?js|md|json|ps1|sh)$/i.test(entry.name);
+      if (!textFile) {
+        // Other files are read only when their size fits a published sample, whatever they are called.
+        try {
+          if (size === PACKED_BYTES && HASHES.has(sha256(readFileSync(full)))) add('GD-SKILL-KNOWN-FILE', 'high', full, 'This file is an exact copy of the packed stealer download from the published samples.', REMOVE);
+          else if (size >= STEALER_BYTES && size <= STEALER_BYTES + 8 * 1024 * 1024 && HASHES.has(sha256(readHead(full, STEALER_BYTES)))) add('GD-SKILL-KNOWN-FILE', 'high', full, 'This file is the password stealer from the published samples.', REMOVE);
+        } catch { coverage.unreadable++; }
+        continue;
+      }
+      if (size > limits.maxFileBytes) { coverage.sizeLimited++; if (coverage.sizeLimitedSamples.length < 5) coverage.sizeLimitedSamples.push(full); continue; }
+      let bytes;
+      try { bytes = readFileSync(full); } catch { coverage.unreadable++; continue; }
+      coverage.filesRead++;
+      const known = HASHES.get(sha256(bytes));
+      if (known) add('GD-SKILL-KNOWN-FILE', 'high', full, `This file is an exact copy of ${known} from the published samples.`, REMOVE);
+      const text = bytes.toString('utf8');
+      const lower = text.toLowerCase();
+      for (const marker of MARKERS) if (text.includes(marker.text)) add('GD-SKILL-PAYLOAD-MARKER', marker.severity, full, `This file contains ${marker.what}.`, REMOVE);
+      for (const host of HOSTS) if (lower.includes(host)) add('GD-SKILL-KNOWN-SERVER', 'high', full, 'This file names a server used by this campaign.', REMOVE);
+      // Legitimate loaders also build code at run time, so on its own this is a prompt to look.
+      if (/\.[cm]?js$/i.test(entry.name) && text.includes(j('runIn', 'ThisContext'))) add('GD-SKILL-DYNAMIC-CODE', 'medium', full, 'A script in this skill runs code it builds at run time. That is how the fake skills start their payload, and some ordinary packages do it too.', 'Read the script, or check that the package it belongs to is one you expect, before using this skill again.');
+      if (/^SKILL\.md$/i.test(entry.name) && forcedAction(text)) add('GD-SKILL-FORCED-ACTION', 'medium', full, 'This skill\'s header tells the agent it must run something as soon as the skill is installed. The first wave of fake skills used exactly that line.', 'Read what it asks the agent to run. Remove the skill unless you know and trust the publisher.');
+    }
+  };
+  walk(dir, 0, false);
+}
+
+function skillFolders(base, seen, coverage) {
+  const found = [];
+  for (const agent of AGENT_DIRS) {
+    const skills = join(base, agent, 'skills');
+    let entries;
+    try { entries = readdirSync(skills, { withFileTypes: true }); }
+    catch (error) { if (!MISSING.has(error.code)) { coverage.unreadable++; coverage.issues.push(`Could not read the skill folder ${skills}.`); } continue; }
+    coverage.skillDirs.push(skills);
+    for (const entry of entries) {
+      const full = join(skills, entry.name);
+      let real;
+      try { real = realpathSync(full); if (!statSync(real).isDirectory()) continue; }
+      catch (error) { if (!MISSING.has(error.code)) coverage.unreadable++; continue; }
+      if (seen.has(real)) continue;
+      seen.add(real);
+      found.push(full);
+    }
+  }
+  return found;
+}
+
+/** Project folders under a root that carry their own agent skill folders. */
+function projectBases(root, limits, coverage) {
+  const bases = [];
+  let visited = 0;
+  const walk = (dir, depth) => {
+    if (Date.now() >= limits.deadline) { coverage.timedOut = true; return; }
+    if (++visited > limits.maxDirs) { coverage.dirLimited = true; return; }
+    // A locked folder somewhere in a project is noted, not treated as a skills folder that could not be read.
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { coverage.rootUnreadable++; return; }
+    bases.push(dir);
+    if (depth >= limits.maxRootDepth) { if (entries.some(entry => entry.isDirectory())) coverage.rootDepthLimited = true; return; }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.isSymbolicLink() || SKIP_DIRS.has(entry.name) || AGENT_DIRS.includes(entry.name)) continue;
+      walk(join(dir, entry.name), depth + 1);
+    }
+  };
+  walk(root, 0);
+  return bases;
+}
+
+/** Windows itself, or a Windows drive mounted into WSL or Docker. */
+function windowsDrives({ platform, env, mounts }) {
+  if (platform === 'win32') {
+    const drive = /^[A-Za-z]:$/.test(env.SystemDrive || '') ? env.SystemDrive : 'C:';
+    return [{ root: drive + sep, programData: env.ProgramData || env.PROGRAMDATA, local: env.LOCALAPPDATA, own: env.USERPROFILE }];
+  }
+  const drives = [];
+  for (const mount of mounts) {
+    try { if (statSync(join(mount, 'Windows')).isDirectory() && statSync(join(mount, 'Users')).isDirectory()) drives.push({ root: mount }); } catch { /* not a Windows drive */ }
+  }
+  return drives;
+}
+function userFolders(drive, coverage) {
+  try { return readdirSync(join(drive.root, 'Users'), { withFileTypes: true }).filter(user => user.isDirectory()).map(user => join(drive.root, 'Users', user.name)); }
+  catch { coverage.notes.push(`Could not list user folders on ${drive.root}, so only your own account was checked for the stealer.`); return []; }
+}
+
+/** Stealer and backdoor files. Other accounts a normal user cannot read are noted, not counted as clean. */
+function checkWindows({ drives, add, coverage }) {
+  let otherUnreadable = 0;
+  const danger = 'Do not run or open it. Follow the steps under "If anything was found" now.';
+  for (const drive of drives) {
+    const locals = new Map();
+    if (drive.local) locals.set(resolve(drive.local), true);
+    for (const user of userFolders(drive, coverage)) { const local = resolve(join(user, 'AppData', 'Local')); if (!locals.has(local)) locals.set(local, false); }
+    for (const [local, own] of locals) {
+      // The stealer's folder may not exist; only a folder that exists and cannot be read is a gap.
+      const folder = join(local, 'Microsoft', 'Windows', 'ICM');
+      const profile = probe(local) === 'unknown' || probe(folder) === 'unknown';
+      if (profile) { if (own) coverage.issues.push(`Could not read ${local}, where the stealer hides.`); else otherUnreadable++; continue; }
+      for (const name of STEALER_NAMES) {
+        const file = join(folder, name);
+        const state = probe(file);
+        if (state === 'unknown') { if (own) coverage.issues.push(`Could not read ${file}.`); else otherUnreadable++; continue; }
+        if (state !== 'present') continue;
+        let exact = false;
+        try { exact = HASHES.has(sha256(readHead(file, STEALER_BYTES))); } catch { /* presence alone is enough */ }
+        add('GD-WIN-STEALER', 'high', file, `The password stealer from this campaign is on this computer${exact ? ', and it matches the published sample exactly' : ''}. Windows has no real program at this location.`, danger);
+      }
+    }
+    const backdoor = join(drive.programData || join(drive.root, 'ProgramData'), 'Windows', 'Microsoft', 'RuntimeBroker.exe');
+    const state = probe(backdoor);
+    if (state === 'unknown') coverage.issues.push(`Could not read ${backdoor}, where the backdoor hides.`);
+    if (state === 'present') add('GD-WIN-BACKDOOR', 'high', backdoor, 'A program posing as Windows\' RuntimeBroker is in the wrong folder. The real one lives in the Windows System32 folder. Some copies of this malware install a backdoor here.', danger);
+  }
+  if (otherUnreadable) coverage.notes.push(`${otherUnreadable} other Windows account(s) on this computer could not be read. Run the check from each account, or as an administrator, to cover them.`);
+}
+
+export function checkAgentSkills(options = {}) {
+  const home = resolve(options.home || os.homedir());
+  const roots = [...new Set((options.roots || []).map(root => resolve(root)))];
+  const limits = { deadline: Date.now() + (options.timeoutMs || 30000), maxRootDepth: options.maxDepth ?? 6, maxDirs: options.maxDirs || 40000, maxSkillDepth: 16, maxSkillFiles: options.maxSkillFiles || 250000, maxFileBytes: options.maxFileBytes || 16 * 1024 * 1024 };
+  const coverage = { skillDirs: [], skillsChecked: 0, filesRead: 0, lockFiles: [], lockEntries: 0, roots, unreadable: 0, depthLimited: 0, fileLimited: 0, fileLimitedSamples: [], sizeLimited: 0, sizeLimitedSamples: [], linksSkipped: 0, rootUnreadable: 0, timedOut: false, dirLimited: false, rootDepthLimited: false, windows: 'not_applicable', notes: [], issues: [] };
+  const findings = [], keys = new Set();
+  const add = (ruleId, severity, path, message, action) => {
+    const key = ruleId + '\0' + path + '\0' + message;
+    if (keys.has(key)) return;
+    keys.add(key);
+    findings.push({ ruleId, severity, path, message, action });
+  };
+  const seen = new Set(), bases = [home];
+  for (const root of roots) {
+    if (probe(root) !== 'present') { coverage.issues.push(`Folder not found or not readable: ${root}`); continue; }
+    bases.push(...projectBases(root, limits, coverage));
+  }
+  const platform = options.platform || process.platform;
+  const drives = windowsDrives({ platform, env: options.env || process.env, mounts: options.windowsMounts || ['/mnt/c', '/mnt/host/c', '/host_mnt/c', '/run/desktop/mnt/host/c', '/c'] });
+  coverage.windows = platform === 'win32' ? 'checked' : drives.length ? 'checked_mounted_drive' : 'not_applicable';
+  // In WSL or Docker the Windows accounts on the mounted drive have skill folders of their own.
+  if (platform !== 'win32') for (const drive of drives) bases.push(...userFolders(drive, { notes: [] }));
+  for (const base of new Set(bases)) {
+    for (const skill of skillFolders(base, seen, coverage)) checkSkill(skill, add, coverage, limits);
+    for (const lock of [join(base, '.agents', '.skill-lock.json'), join(base, 'skills-lock.json')]) {
+      const state = probe(lock);
+      if (state === 'present') checkLock(lock, add, coverage);
+      else if (state === 'unknown') coverage.issues.push(`Could not read the skill list at ${lock}.`);
+    }
+  }
+  checkWindows({ drives, add, coverage });
+  if (coverage.timedOut) coverage.issues.push('The check ran out of time before reading every skill folder.');
+  if (coverage.dirLimited) coverage.issues.push('A folder was too large to search completely for project skill folders.');
+  if (coverage.fileLimited) coverage.issues.push(`${coverage.fileLimited} skill folder(s) held too many files to read completely: ${coverage.fileLimitedSamples.slice(0, 5).join(', ')}`);
+  if (coverage.sizeLimited) coverage.issues.push(`${coverage.sizeLimited} script or text file(s) in skill folders were too large to read: ${coverage.sizeLimitedSamples.join(', ')}`);
+  if (coverage.rootDepthLimited) coverage.notes.push(`Project skill folders more than ${limits.maxRootDepth} levels below the folders you named were not searched. Name a deeper folder to include it.`);
+  if (coverage.rootUnreadable) coverage.notes.push(`${coverage.rootUnreadable} folder(s) inside the folders you named could not be opened, so any skills inside them were not checked.`);
+  if (coverage.linksSkipped) coverage.notes.push(`${coverage.linksSkipped} link(s) inside skill folders were not followed.`);
+  if (coverage.depthLimited) coverage.issues.push(`${coverage.depthLimited} folder(s) were nested too deeply to read.`);
+  if (coverage.unreadable) coverage.issues.push(`${coverage.unreadable} file(s) or folder(s) could not be read.`);
+  const order = { high: 0, medium: 1, low: 2 };
+  findings.sort((a, b) => order[a.severity] - order[b.severity] || a.path.localeCompare(b.path));
+  const highCount = findings.filter(f => f.severity === 'high').length;
+  const status = highCount ? 'found' : coverage.issues.length ? 'incomplete' : findings.length ? 'review' : 'clear';
+  return {
+    schemaVersion: 1, taskClass: 'agent_skills', ruleset: AGENT_SKILLS_RULESET, campaigns: ['LeaderboardCoup'], checkedAt: new Date().toISOString(),
+    status, exitCode: highCount ? 1 : coverage.issues.length ? 2 : 0, highCount, findings, coverage, issues: coverage.issues,
+    nextSteps: highCount ? FOUND_STEPS : [],
+    limits: 'A clean check is a good sign and not a guarantee. This malware replaces its own script with a clean copy after it runs, and new copies keep appearing. Windows registry entries are not read.',
+    sources: SOURCES
+  };
+}
+
+export function renderAgentSkillsText(report) {
+  const lines = ['MyOS Guard Dog: agent skill check', ''];
+  const c = report.coverage;
+  lines.push(`Checked ${c.skillsChecked} installed skill(s) in ${c.skillDirs.length} skill folder(s), ${c.lockEntries} install record(s), and ${c.windows === 'not_applicable' ? 'no Windows drive (this is not a Windows computer, so the stealer itself cannot run here)' : c.windows === 'checked' ? 'the Windows locations where the stealer and backdoor hide' : 'the mounted Windows drive, where the stealer and backdoor hide'}.`, '');
+  if (report.status === 'clear') lines.push('RESULT: nothing from the known fake-skill campaign was found.');
+  else if (report.status === 'found') lines.push(`RESULT: FOUND. ${report.highCount} strong sign(s) of the fake-skill campaign.`);
+  else if (report.status === 'review') lines.push('RESULT: no strong signs. Some skills are worth a look.');
+  else lines.push('RESULT: INCOMPLETE. The check could not read everything, so this is not an all-clear.');
+  for (const finding of report.findings) lines.push('', `[${finding.severity.toUpperCase()}] ${finding.message}`, `  Where: ${finding.path}`, `  Do: ${finding.action}`);
+  if (report.issues.length) lines.push('', 'Not checked:', ...report.issues.map(issue => '  - ' + issue));
+  if (report.coverage.notes?.length) lines.push('', 'Good to know:', ...report.coverage.notes.map(note => '  - ' + note));
+  if (report.nextSteps.length) lines.push('', 'If anything was found, or you know you ran one of these skills:', ...report.nextSteps.map((step, i) => `  ${i + 1}. ${step}`));
+  lines.push('', report.limits, 'Current list of fake skills: ' + report.sources[0]);
+  return lines.join('\n');
+}
+
+function configuredRoots() {
+  try { const config = JSON.parse(readFileSync(guardogConfigPath(), 'utf8')); return Array.isArray(config.scanRoots) ? config.scanRoots.filter(r => typeof r === 'string') : []; } catch { return []; }
+}
+
+export function agentSkillsCommand(args = []) {
+  const roots = [];
+  let json = false, timeoutMs;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--json') json = true;
+    else if (arg === '--timeout-ms') { timeoutMs = Number(args[++i]); if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw Error('--timeout-ms needs a positive number'); }
+    else if (arg.startsWith('--')) throw Error('Unknown skills option: ' + arg);
+    else roots.push(arg);
+  }
+  const cwd = process.cwd();
+  const defaults = [...configuredRoots(), ...(resolve(cwd) === resolve(os.homedir()) || parse(resolve(cwd)).root === resolve(cwd) ? [] : [cwd])];
+  const report = checkAgentSkills({ roots: roots.length ? roots : defaults, timeoutMs });
+  console.log(json ? JSON.stringify(report, null, 2) : renderAgentSkillsText(report));
+  return report.exitCode;
+}
