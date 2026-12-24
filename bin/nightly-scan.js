@@ -99,7 +99,8 @@ function performNightly(options) {
     let skills;
     try { skills = options.skillsCheck({ roots, timeoutMs: Math.max(1, Math.min(30000, deadline - now())) }); }
     catch (error) { skills = { status: 'incomplete', findings: [], highCount: 0, issues: ['Agent skill check failed: ' + error.message] }; }
-    receipt.agentSkills = { status: skills.status, highCount: skills.highCount || 0, findings: skills.findings || [], coverage: skills.coverage, issues: skills.issues || [] };
+    receipt.agentSkills = { status: skills.status, highCount: skills.highCount || 0, findings: skills.findings || [], coverage: skills.coverage, issues: skills.issues || [], firstStep: skills.firstStep || null, wormSteps: skills.wormSteps || [], nextSteps: skills.nextSteps || [] };
+    if (skills.firstStep) receipt.issues.push(skills.firstStep);
     receipt.agentSkillsHighCount = (skills.findings || []).filter(f => f.severity === 'high').length;
     for (const finding of (skills.findings || []).filter(f => f.severity === 'high')) receipt.issues.push(`HIGH known threat: ${finding.message} Where: ${finding.path}. ${finding.action}`);
     receipt.issues.push(...(skills.issues || []).map(issue => 'Agent skills: ' + issue));

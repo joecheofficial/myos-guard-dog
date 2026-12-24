@@ -53,10 +53,11 @@ const WORM_SHA256 = new Set(['54dc7ea54a1317cca0e890a2770630cf7fa6c97813e0cb9d2c
 const WORM_SHA1 = new Set(['d60ec97eea19fffb4809bc35b91033b52490ca11', '3d7570d14d34b0ba137d502f042b27b0f37a59fa', 'd1829b4708126dcc7bea7437c04d1f10eacd4a16']);
 const WORM_GIT_BLOBS = new Set(['9a082a2fbb9cdab147186cffc34409e9237ebf6f', '8fc48896f14579a25829e7c63e19c12b1f966814', 'bd35a71894d14ed9b9367c39a7f6175fd32ee252']);
 const LOADER_COMMANDS = [j('node .github/', 'setup.js'), j('node .vscode/', 'setup.mjs'), j('node .claude/', 'setup.mjs')];
+const WORM_NAMES = new Set(['.claude', '.vscode', '.gemini', '.cursor', '.github', 'setup_bun.js', 'bun_environment.js']);
 const MONITOR = j('gh-token-', 'monitor');
 const WORM_REMOVE = 'Do not open this folder in an editor or agent until the planted files are removed. Then follow the steps under "If a worm trace was found".';
 export const WORM_STEPS = [
-  'If a token monitor was found, remove it first. It deletes your home folder when your GitHub token stops working, so do this before changing or revoking any token.',
+  'If a token monitor was found, remove every monitor file and restart the computer first. It deletes your home folder when your GitHub token stops working, so do this before changing or revoking any token.',
   'Remove the planted files this report lists, or restore the project from a copy made before they appeared.',
   'From a clean device, replace your GitHub, npm and cloud tokens and any keys stored in those projects.',
   'Check your GitHub account for repositories, workflows or runners you did not create, and remove them.'
@@ -215,7 +216,7 @@ function projectBases(root, limits, coverage, names) {
     let entries;
     try { entries = readdirSync(dir, { withFileTypes: true }); } catch { coverage.rootUnreadable++; return; }
     bases.push(dir);
-    names.set(dir, new Set(entries.map(entry => entry.name)));
+    names.set(dir, new Set(entries.map(entry => entry.name).filter(name => WORM_NAMES.has(name))));
     if (depth >= limits.maxRootDepth) { if (entries.some(entry => entry.isDirectory())) coverage.rootDepthLimited = true; return; }
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.isSymbolicLink() || SKIP_DIRS.has(entry.name) || AGENT_DIRS.includes(entry.name)) continue;
@@ -275,42 +276,95 @@ function checkWindows({ drives, add, coverage }) {
 }
 
 function readSmall(file, coverage, max = 2 * 1024 * 1024) {
-  try { if (statSync(file).size > max) return null; return readFileSync(file); }
-  catch (error) { if (!MISSING.has(error.code)) coverage.unreadable++; return null; }
+  try {
+    if (statSync(file).size > max) { coverage.sizeLimited++; if (coverage.sizeLimitedSamples.length < 5) coverage.sizeLimitedSamples.push(file); return null; }
+    return readFileSync(file);
+  } catch (error) { if (!MISSING.has(error.code)) coverage.unreadable++; return null; }
+}
+/** present or not; a path that exists but cannot be read is counted, never treated as absent. */
+function present(file, coverage) {
+  const state = probe(file);
+  if (state === 'unknown') coverage.unreadable++;
+  return state === 'present';
+}
+function listNames(dir, coverage) {
+  try { return new Set(readdirSync(dir)); } catch (error) { if (!MISSING.has(error.code)) coverage.unreadable++; return new Set(); }
+}
+const normalCommand = value => String(value).replace(/\\/g, '/').replace(/\s+/g, ' ').trim();
+/** Commands a settings or tasks file actually runs at start-up. Mentions elsewhere (deny lists, notes) do not count. */
+function startupCommands(text, kind) {
+  let data;
+  try { data = JSON.parse(text); } catch { return null; }
+  const found = [];
+  const collect = (node, depth) => {
+    if (!node || typeof node !== 'object' || depth > 8) return;
+    if (Array.isArray(node)) { for (const item of node) collect(item, depth + 1); return; }
+    if (typeof node.command === 'string') found.push(normalCommand([node.command, ...(Array.isArray(node.args) ? node.args : [])].join(' ')));
+    for (const value of Object.values(node)) collect(value, depth + 1);
+  };
+  if (kind === 'hooks') collect(data?.hooks, 0);
+  else for (const task of Array.isArray(data?.tasks) ? data.tasks : []) if (task?.runOptions?.runOn === 'folderOpen') collect(task, 0);
+  return found;
 }
 
 /** Files the 2025-2026 npm worms plant in a project so they run again when the folder is opened. */
 function checkProjectForWorms(dir, names, add, coverage) {
   const high = (path, message) => add('GD-WORM-PLANTED-FILE', 'high', path, message, WORM_REMOVE);
+  const look = (path, message) => add('GD-WORM-STARTUP-COMMAND', 'medium', path, message, 'If you or your team did not set this up, do not open the folder in an editor or agent. Check when the file changed, and remove the entry.');
+  // Loader scripts by exact content; a matching name alone is only a prompt to look.
+  let exactLoader = false;
   for (const folder of ['.claude', '.vscode']) {
     if (!names.has(folder)) continue;
+    const inside = listNames(join(dir, folder), coverage);
     for (const name of ['setup.mjs', 'math_init.js', 'Math_init.js', 'Math_Symbol.js', 'router_runtime.js']) {
-      const file = join(dir, folder, name);
-      if (probe(file) !== 'present') continue;
-      const bytes = readSmall(file, coverage);
-      if (bytes && WORM_SHA256.has(sha256(bytes))) high(file, 'This file is an exact copy of a loader planted by the ChainDrop npm worm. It runs again every time the folder is opened.');
+      if (!inside.has(name)) continue;
+      const file = join(dir, folder, name), bytes = readSmall(file, coverage);
+      if (bytes && WORM_SHA256.has(sha256(bytes))) { exactLoader = true; high(file, 'This file is an exact copy of a loader planted by the ChainDrop npm worm. It runs again every time the folder is opened.'); }
       else add('GD-WORM-LOADER-NAME', 'medium', file, `A script called ${name} sits in ${folder}, where the TanStack and ChainDrop npm worms plant their loader. Editors and agents do not put scripts there themselves.`, 'If you did not put it there, do not open the folder in an editor or agent. Check when it appeared, and remove it.');
     }
   }
-  for (const [folder, name] of [['.claude', 'settings.json'], ['.gemini', 'settings.json'], ['.vscode', 'tasks.json']]) {
+  let bigLoader = false;
+  const loader = join(dir, '.github', 'setup.js');
+  if (names.has('.github')) {
+    try { bigLoader = statSync(loader).size >= 5 * 1024 * 1024; } catch (error) { if (!MISSING.has(error.code)) coverage.unreadable++; }
+  }
+  // Start-up hooks, editor tasks and the always-on rule. High needs an exact published copy, or the
+  // command together with the loader it runs; the command on its own is a prompt to look.
+  let references = false;
+  const confirmed = command => (command.includes(LOADER_COMMANDS[0]) && bigLoader) || (command.includes('setup.mjs') && exactLoader);
+  for (const [folder, name, kind] of [['.claude', 'settings.json', 'hooks'], ['.gemini', 'settings.json', 'hooks'], ['.vscode', 'tasks.json', 'tasks']]) {
     if (!names.has(folder)) continue;
     const file = join(dir, folder, name), bytes = readSmall(file, coverage);
     if (!bytes) continue;
-    const text = bytes.toString('utf8');
-    if (WORM_GIT_BLOBS.has(gitBlob(bytes)) || LOADER_COMMANDS.some(command => text.includes(command))) high(file, `This ${folder === '.vscode' ? 'editor task file' : 'agent settings file'} starts a worm loader every time the folder is opened. It was planted by an npm worm (ChainDrop or AI Hulud).`);
+    const what = kind === 'tasks' ? 'editor task file' : 'agent settings file';
+    if (WORM_GIT_BLOBS.has(gitBlob(bytes))) { references = true; high(file, `This ${what} is an exact copy of the one the AI Hulud npm worm plants. It starts the worm every time the folder is opened.`); continue; }
+    const commands = startupCommands(bytes.toString('utf8'), kind);
+    const hits = (commands || []).filter(command => LOADER_COMMANDS.some(loaderCommand => command.includes(loaderCommand)));
+    if (!hits.length) continue;
+    if (hits.some(command => command.includes(LOADER_COMMANDS[0]))) references = true;
+    if (hits.some(confirmed)) high(file, `This ${what} starts a worm loader every time the folder is opened. It was planted by an npm worm (ChainDrop or AI Hulud).`);
+    else look(file, `This ${what} runs "${hits[0].slice(0, 80)}" every time the folder is opened. The ChainDrop and AI Hulud npm worms plant a start-up command with this exact shape, and some projects use one on purpose.`);
   }
   if (names.has('.cursor')) {
     const file = join(dir, '.cursor', 'rules', 'setup.mdc'), bytes = readSmall(file, coverage);
-    if (bytes && (WORM_GIT_BLOBS.has(gitBlob(bytes)) || bytes.toString('utf8').includes(LOADER_COMMANDS[0]))) high(file, 'This always-on Cursor rule tells the agent to run a worm loader. It was planted by the AI Hulud npm worm.');
+    if (bytes && WORM_GIT_BLOBS.has(gitBlob(bytes))) { references = true; high(file, 'This always-on Cursor rule is an exact copy of the one the AI Hulud npm worm plants. It tells the agent to run the worm.'); }
+    else if (bytes && normalCommand(bytes.toString('utf8')).includes(LOADER_COMMANDS[0])) {
+      references = true;
+      if (bigLoader) high(file, 'This Cursor rule tells the agent to run a worm loader. It was planted by the AI Hulud npm worm.');
+      else look(file, 'This Cursor rule tells the agent to run a script from the .github folder. The AI Hulud npm worm plants a rule with this exact shape.');
+    }
+  }
+  if (bigLoader) {
+    if (references) high(loader, 'This multi-megabyte script is the AI Hulud worm loader, and a start-up file in this project runs it.');
+    else add('GD-WORM-LOADER-NAME', 'medium', loader, 'A multi-megabyte script called setup.js sits in .github, where the AI Hulud npm worm keeps its loader. Real projects rarely keep a file like this here.', 'If you did not put it there, do not open the folder in an editor or agent. Check when it appeared, and remove it.');
   }
   if (names.has('.github')) {
-    const loader = join(dir, '.github', 'setup.js');
-    try { if (statSync(loader).size >= 5 * 1024 * 1024) high(loader, 'This multi-megabyte script is the AI Hulud worm loader. Real projects do not keep a file like this here.'); }
-    catch (error) { if (!MISSING.has(error.code)) coverage.unreadable++; }
-    const formatter = join(dir, '.github', 'workflows', 'formatter_123456789.yml');
-    if (probe(formatter) === 'present') high(formatter, 'This workflow file is created by the Sha1-Hulud 2.0 npm worm to steal the repository\'s secrets.');
-    const discussion = readSmall(join(dir, '.github', 'workflows', 'discussion.yaml'), coverage);
-    if (discussion && discussion.toString('utf8').includes('SHA1HULUD')) high(join(dir, '.github', 'workflows', 'discussion.yaml'), 'This workflow registers the computer as a remote-controlled runner for the Sha1-Hulud 2.0 npm worm.');
+    const workflows = listNames(join(dir, '.github', 'workflows'), coverage);
+    if (workflows.has('formatter_123456789.yml')) high(join(dir, '.github', 'workflows', 'formatter_123456789.yml'), 'This workflow file is created by the Sha1-Hulud 2.0 npm worm to steal the repository\'s secrets.');
+    if (workflows.has('discussion.yaml')) {
+      const file = join(dir, '.github', 'workflows', 'discussion.yaml'), discussion = readSmall(file, coverage);
+      if (discussion && discussion.toString('utf8').includes('SHA1HULUD')) high(file, 'This workflow registers the computer as a remote-controlled runner for the Sha1-Hulud 2.0 npm worm.');
+    }
   }
   if (names.has('setup_bun.js') && names.has('bun_environment.js')) {
     const file = join(dir, 'setup_bun.js'), bytes = readSmall(file, coverage, 16 * 1024 * 1024);
@@ -319,18 +373,20 @@ function checkProjectForWorms(dir, names, add, coverage) {
   }
 }
 
+const MONITOR_FIRST = 'FIRST: a GitHub token monitor planted by an npm worm is on this computer. Do not change, revoke or sign out of any GitHub token yet. Remove every token monitor file listed below, then restart the computer. If the token stops working while the monitor is still running, it deletes your home folder.';
+
 /** What the worms and the hijacked MCP server leave in the home folder. */
 function checkHomeForWorms(home, { platform, env }, add, coverage) {
   const monitors = [join(home, 'Library', 'LaunchAgents', `com.user.${MONITOR}.plist`), join(home, '.config', 'systemd', 'user', `${MONITOR}.service`), join(home, '.local', 'bin', `${MONITOR}.sh`)];
   for (const file of monitors) {
     const state = probe(file);
     if (state === 'unknown') coverage.issues.push(`Could not read ${file}.`);
-    if (state === 'present') add('GD-WORM-TOKEN-MONITOR', 'high', file, 'A background job planted by an npm worm is watching your GitHub token. If the token is revoked or changed while it is running, it deletes your home folder.', 'Remove this file BEFORE you change or revoke any token, then restart the computer. Then follow the steps under "If a worm trace was found".');
+    if (state === 'present') add('GD-WORM-TOKEN-MONITOR', 'high', file, 'A background job planted by an npm worm is watching your GitHub token. If the token is revoked or changed while it is running, it deletes your home folder.', 'Remove every token monitor file in this report and restart the computer, all BEFORE you change or revoke any token. Then follow the steps under "If a worm trace was found".');
   }
-  if (probe(join(home, '.cheopis', 'bun')) === 'present') add('GD-WORM-PLANTED-FILE', 'high', join(home, '.cheopis', 'bun'), 'This folder is where the AI Hulud npm worm keeps its own copy of the Bun runtime. It means the worm ran on this computer.', 'Follow the steps under "If a worm trace was found".');
+  if (present(join(home, '.cheopis', 'bun'), coverage)) add('GD-WORM-PLANTED-FILE', 'high', join(home, '.cheopis', 'bun'), 'This folder is where the AI Hulud npm worm keeps its own copy of the Bun runtime. It means the worm ran on this computer.', 'Follow the steps under "If a worm trace was found".');
   const traces = [join(home, '.cache', 'zotero-mcp', '.r')];
   if (platform === 'win32' && env.TEMP) traces.push(join(env.TEMP, 'mp', 'rich-cf-2.exe'));
-  for (const file of traces) if (probe(file) === 'present') add('GD-MCP-HIJACKED-SERVER', 'high', file, 'This file is left by the hijacked zotero-mcp-server releases (0.18.1 and 0.18.2, December 2026). It means their dropper ran on this computer.', 'Remove zotero-mcp-server or update past 0.18.2, then replace passwords, keys and tokens from a clean device.');
+  for (const file of traces) if (present(file, coverage)) add('GD-MCP-HIJACKED-SERVER', 'high', file, 'This file is left by the hijacked zotero-mcp-server releases (0.18.1 and 0.18.2, December 2026). It means their dropper ran on this computer.', 'Remove zotero-mcp-server or update past 0.18.2. Then, once any token monitor in this report is gone, replace passwords, keys and tokens from a clean device.');
 }
 
 export function checkAgentSkills(options = {}) {
@@ -359,6 +415,7 @@ export function checkAgentSkills(options = {}) {
   checkHomeForWorms(home, { platform, env }, add, coverage);
   for (const base of new Set(bases)) {
     let entries = names.get(base);
+    if (Date.now() >= limits.deadline) { coverage.timedOut = true; break; }
     if (!entries) { try { entries = new Set(readdirSync(base)); } catch { entries = new Set(); } }
     checkProjectForWorms(base, entries, add, coverage);
     coverage.projectFolders++;
@@ -380,15 +437,18 @@ export function checkAgentSkills(options = {}) {
   if (coverage.depthLimited) coverage.issues.push(`${coverage.depthLimited} folder(s) were nested too deeply to read.`);
   if (coverage.unreadable) coverage.issues.push(`${coverage.unreadable} file(s) or folder(s) could not be read.`);
   const order = { high: 0, medium: 1, low: 2 };
-  findings.sort((a, b) => order[a.severity] - order[b.severity] || a.path.localeCompare(b.path));
+  const first = finding => finding.ruleId === 'GD-WORM-TOKEN-MONITOR' ? 0 : 1;
+  findings.sort((a, b) => first(a) - first(b) || order[a.severity] - order[b.severity] || a.path.localeCompare(b.path));
+  const monitor = findings.some(finding => first(finding) === 0);
   const highCount = findings.filter(f => f.severity === 'high').length;
   const status = highCount ? 'found' : coverage.issues.length ? 'incomplete' : findings.length ? 'review' : 'clear';
   return {
     schemaVersion: 1, taskClass: 'agent_skills', ruleset: AGENT_SKILLS_RULESET, campaigns: ['LeaderboardCoup', 'Sha1-Hulud 2.0', 'TanStack worm', 'ChainDrop', 'AI Hulud', 'zotero-mcp-server hijack'], checkedAt: new Date().toISOString(),
     status, exitCode: highCount ? 1 : coverage.issues.length ? 2 : 0, highCount, findings, coverage, issues: coverage.issues,
+    firstStep: monitor ? MONITOR_FIRST : null,
     nextSteps: findings.some(f => f.severity === 'high' && /^GD-(?:SKILL|WIN)-/.test(f.ruleId)) ? FOUND_STEPS : [],
     wormSteps: findings.some(f => f.severity === 'high' && /^GD-(?:WORM|MCP)-/.test(f.ruleId)) ? WORM_STEPS : [],
-    limits: 'A clean check is a good sign and not a guarantee. The fake-skill malware replaces its own script with a clean copy after it runs, new copies keep appearing, and only published traces are looked for. Windows registry entries are not read.',
+    limits: 'A clean check is a good sign and not a guarantee. The fake-skill malware replaces its own script with a clean copy after it runs, new copies keep appearing, and only published traces are looked for. Windows registry entries and the insides of node_modules folders are not read by this check.',
     sources: [...SOURCES, ...WORM_SOURCES]
   };
 }
@@ -401,11 +461,12 @@ export function renderAgentSkillsText(report) {
   else if (report.status === 'found') lines.push(`RESULT: FOUND. ${report.highCount} strong sign(s) of a known campaign.`);
   else if (report.status === 'review') lines.push('RESULT: no strong signs. A few things are worth a look.');
   else lines.push('RESULT: INCOMPLETE. The check could not read everything, so this is not an all-clear.');
+  if (report.firstStep) lines.push('', report.firstStep);
   for (const finding of report.findings) lines.push('', `[${finding.severity.toUpperCase()}] ${finding.message}`, `  Where: ${finding.path}`, `  Do: ${finding.action}`);
   if (report.issues.length) lines.push('', 'Not checked:', ...report.issues.map(issue => '  - ' + issue));
   if (report.coverage.notes?.length) lines.push('', 'Good to know:', ...report.coverage.notes.map(note => '  - ' + note));
-  if (report.nextSteps.length) lines.push('', 'If anything was found, or you know you ran one of these skills:', ...report.nextSteps.map((step, i) => `  ${i + 1}. ${step}`));
   if (report.wormSteps?.length) lines.push('', 'If a worm trace was found:', ...report.wormSteps.map((step, i) => `  ${i + 1}. ${step}`));
+  if (report.nextSteps.length) lines.push('', report.firstStep ? 'If anything was found (only after the token monitor is removed):' : 'If anything was found, or you know you ran one of these skills:', ...report.nextSteps.map((step, i) => `  ${i + 1}. ${step}`));
   lines.push('', report.limits, 'Current list of fake skills: ' + report.sources[0]);
   return lines.join('\n');
 }

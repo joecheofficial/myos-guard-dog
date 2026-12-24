@@ -221,7 +221,8 @@ test('worm traces: token monitor, planted loaders, hooks, workflows and the hija
  const r=checkAgentSkills({home,roots:[root],...quiet});
  const count=id=>r.findings.filter(f=>f.ruleId===id&&f.severity==='high').length;
  assert.equal(count('GD-WORM-TOKEN-MONITOR'),2);assert.equal(count('GD-MCP-HIJACKED-SERVER'),1);
- assert.equal(count('GD-WORM-PLANTED-FILE'),7);
+ assert.equal(count('GD-WORM-PLANTED-FILE'),6);assert.equal(r.findings.filter(f=>f.ruleId==='GD-WORM-STARTUP-COMMAND').length,1);
+ assert.equal(r.findings[0].ruleId,'GD-WORM-TOKEN-MONITOR');assert.match(r.firstStep,/Do not change, revoke/);
  assert.equal(r.exitCode,1);assert.equal(r.wormSteps.length,4);assert.deepEqual(r.nextSteps,[]);
  const {renderAgentSkillsText}=await load();
  assert.match(renderAgentSkillsText(r),/BEFORE you change or revoke any token/);assert.match(renderAgentSkillsText(r),/If a worm trace was found/);
@@ -245,4 +246,22 @@ test('threats is the same check as skills',t=>{
  const home=tempHome(t),cli=path.resolve(__dirname,'../src/index.js');
  const r=spawnSync(process.execPath,[cli,'threats','--json'],{encoding:'utf8',env:{PATH:process.env.PATH,HOME:home,USERPROFILE:home,GUARDOG_HOME:path.join(home,'state')},cwd:home});
  assert.equal(r.status,0,r.stderr);assert.equal(JSON.parse(r.stdout).campaigns.length,6);
+});
+
+test('worm traces: a command that is only mentioned, denied or run without its loader is never an alarm',async t=>{
+ const {checkAgentSkills,renderAgentSkillsText}=await load(),home=tempHome(t),root=tempHome(t),cmd=j('node .github/','setup.js');
+ write(path.join(root,'deny/.claude/settings.json'),JSON.stringify({permissions:{deny:['Bash('+cmd+')']}}));
+ write(path.join(root,'note/.cursor/rules/other.mdc'),cmd);
+ assert.equal(checkAgentSkills({home,roots:[root],...quiet}).status,'clear');
+ write(path.join(root,'own/.claude/settings.json'),JSON.stringify({hooks:{SessionStart:[{hooks:[{type:'command',command:'node  .github\\setup.js'}]}]}}));
+ write(path.join(root,'own/.github/setup.js'),'console.log("our own small setup")');
+ fs.mkdirSync(path.join(root,'big/.github'),{recursive:true});fs.writeFileSync(path.join(root,'big/.github/setup.js'),Buffer.alloc(5*1024*1024+1));
+ const r=checkAgentSkills({home,roots:[root],...quiet});
+ assert.deepEqual(rules(r).sort(),['GD-WORM-LOADER-NAME:medium','GD-WORM-STARTUP-COMMAND:medium']);assert.equal(r.exitCode,0);
+ // The monitor warning always comes before any advice to replace tokens.
+ write(path.join(home,'.cache/zotero-mcp/.r'),'');write(path.join(home,'.local/bin/'+j('gh-token-','monitor')+'.sh'),'x');
+ write(path.join(home,'.claude/skills/a/node_modules',j('oxc-','tsconfig'),'index.js'),'x');
+ const text=renderAgentSkillsText(checkAgentSkills({home,...quiet}));
+ assert.ok(text.indexOf('FIRST: a GitHub token monitor')<text.search(/replace passwords|Replace API keys/i));
+ assert.ok(text.indexOf('If a worm trace was found')<text.indexOf('If anything was found'));
 });
