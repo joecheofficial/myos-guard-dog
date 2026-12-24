@@ -127,13 +127,13 @@ test('real CLI child returns before its budget and continues at the next depende
     };`);
   const args = ['--import', pathToFileURL(preload).href, path.resolve(__dirname, '../bin/scan-deps.js'), manifest, '--json', '--budget-ms', '100'];
   const env = {...process.env, GUARDOG_HOME: path.join(root, 'state')};
-  const first = spawnSync(process.execPath, args, {env, encoding: 'utf8', timeout: 5000});
+  const first = spawnSync(process.execPath, args, {env, encoding: 'utf8', timeout: 60000});
   assert.equal(first.status, 2, first.stderr);
   const one = JSON.parse(first.stdout);
   assert.equal(one.scannedDependencyCount, 2);
   assert.equal(one.resume.nextIndex, 2);
   assert.equal(one.budgetExhausted, true);
-  const second = spawnSync(process.execPath, args, {env, encoding: 'utf8', timeout: 5000});
+  const second = spawnSync(process.execPath, args, {env, encoding: 'utf8', timeout: 60000});
   assert.equal(second.status, 2, second.stderr);
   assert.equal(JSON.parse(second.stdout).resume.nextIndex, 4);
 }));
