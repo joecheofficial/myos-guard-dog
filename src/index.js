@@ -455,6 +455,7 @@ function usage() {
   console.log('    [--clamav /absolute/clamscan] [--include-dependencies] [--fail-on high|medium|low]');
   console.log('    [--max-files N] [--max-file-bytes N] [--max-bytes N] [--max-depth N] [--timeout-ms N]');
   console.log('  myos-guard-dog runtime [--json] [--fix-plan] - Check installed and running Node.js runtimes for security releases');
+  console.log('  myos-guard-dog threats [folder...] [--json]  - Check for known fake agent skills and npm worm traces (also: skills)');
   console.log('  myos-guard-dog nightly                       - Repair local health and scan configured roots');
   console.log('  myos-guard-dog updates enable --workspace <folder> --time HH:MM [--files]');
   console.log('  myos-guard-dog updates disable|status       - Manage and verify the daily schedule');
@@ -554,6 +555,15 @@ async function main(argv = process.argv.slice(2)) {
     const manifest = project.endsWith('package.json') ? project : join(project, 'package.json');
     const result = spawnSync(process.execPath, [join(packageRoot(), 'bin', 'scan-deps.js'), manifest, ...args.slice(2)], { stdio: 'inherit' });
     process.exitCode = result.status ?? 2;
+  } else if (command === 'skills' || command === 'threats') {
+    try {
+      const { agentSkillsCommand } = await import('./agent-skills.js');
+      process.exitCode = agentSkillsCommand(args.slice(1));
+    } catch (failure) {
+      if (args.includes('--json')) console.log(JSON.stringify({ schemaVersion: 1, taskClass: 'agent_skills', status: 'incomplete', exitCode: 2, findings: [], issues: [String(failure?.message || failure)] }));
+      else console.error('Agent skill check incomplete: ' + (failure?.message || failure));
+      process.exitCode = 2;
+    }
   } else if (command === 'runtime') {
     const { runtimeCommand } = await import('./runtime-advisories.js');
     process.exitCode = await runtimeCommand(args.slice(1));
