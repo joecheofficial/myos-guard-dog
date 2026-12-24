@@ -10,7 +10,7 @@ OSV advisory checks work without an API key. VirusTotal is optional for analysis
 ## URLs / Access
 
 - GitHub: https://github.com/joecheofficial/myos-guard-dog
-- After verifying the v5.2.1 GitHub tag is published, install it with `npm install -g --ignore-scripts github:joecheofficial/myos-guard-dog#v5.2.1 && myos-guard-dog setup --quick`. Verify the installed version before use.
+- After verifying the v5.3.0 GitHub tag is published, install it with `npm install -g --ignore-scripts github:joecheofficial/myos-guard-dog#v5.3.0 && myos-guard-dog setup --quick`. Verify the installed version before use.
 
 ## App Location
 

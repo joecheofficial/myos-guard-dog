@@ -1,4 +1,4 @@
-# MyOS Guard Dog 5.2.1 operations
+# MyOS Guard Dog 5.3.0 operations
 
 Guard Dog protects supported package workflows, not the entire operating system.
 

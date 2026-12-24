@@ -1,5 +1,5 @@
 {
-  "version": "5.2.1",
+  "version": "5.3.0",
   "agentId": "guard-dog",
   "loopBoundary": "Read-only local workspace and package-security evidence, verdict drafting without enforcement, and Guard Dog-owned local scan records.",
   "autonomousActions": [
