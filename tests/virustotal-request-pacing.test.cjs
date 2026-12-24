@@ -136,7 +136,7 @@ test('audit and direct scanner processes share the production VT pacing ledger',
    let now=1000;const scanner=new VirusTotalScanner({virustotal:{apiKey:'cross-process-fixture',baseUrl:'https://vt.invalid',timeoutMs:1000}},{now:()=>now,wait:async ms=>{now+=ms;},fetch:async()=>({ok:false,status:404,headers:new Headers()})});
    if(process.argv[2]==='audit')createAuditAnalyzer({config:{},scanner,cveChecker:{checkCVEs:async()=>null},reputation:{checkGitHub:async()=>null,checkReputation:async()=>null}},{cacheDir:${JSON.stringify(path.join(root,'cache'))}});
    await scanner.scan('a'.repeat(64));console.log(now);`);
-  const run=mode=>spawnSync(process.execPath,[script,mode],{env:{...process.env,GUARDOG_HOME:root},encoding:'utf8',timeout:5000});
+  const run=mode=>spawnSync(process.execPath,[script,mode],{env:{...process.env,GUARDOG_HOME:root},encoding:'utf8',timeout:60000});
   const first=run('audit'),second=run('direct');assert.equal(first.status,0,first.stderr);assert.equal(second.status,0,second.stderr);
   assert.equal(Number(first.stdout.trim()),1000);assert.equal(Number(second.stdout.trim()),17000);
  }finally{fs.rmSync(root,{recursive:true,force:true});}

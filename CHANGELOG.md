@@ -1,3 +1,7 @@
+# Slow-machine test timeouts: 5.3.1 (2026-12-24)
+
+Three self-tests started a helper process with a 5 second limit. On a slow or busy disk the helper took longer to start, the test failed, and an installed update was held back even though nothing was wrong. The limit is now 60 seconds. No check or result changed.
+
 # Known threat and agent tool checks: 5.3.0 (2026-12-24)
 
 Add `myos-guard-dog tools [folder...] [--json]`. Installed agent command-line tools (Claude Code, Gemini CLI, Codex CLI, GitHub Copilot CLI, opencode, mcp-remote, MCP Inspector, Playwright MCP; npm global folders, the npx cache and Claude Code's own installer) are checked against OSV at their exact installed version: a missing security fix is an update notice, a malicious release is high. Packages that MCP settings files start (`npx`, `bunx`, `pnpm dlx`, `uvx`, `pipx run`, `uv tool run`, or a script inside an installed package) are checked at the pinned version, or at the registry's current version when unpinned, because that is what would run: a `MAL-` advisory is high, a missing fix is an update notice, and a name missing from the registry is flagged. Installed VS Code extensions are matched against Microsoft's list of Marketplace removals of type Malware; in editors that use another store a name match is only a prompt. Lookup failures, a lookup budget and an implausibly short removal list all give exit 2. Not part of the nightly run, because it needs the network.
