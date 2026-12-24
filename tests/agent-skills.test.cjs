@@ -46,7 +46,7 @@ test('payload markers, campaign servers, forced-action headers and the packed do
  const by=id=>r.findings.filter(f=>f.ruleId===id);
  assert.equal(by('GD-SKILL-PAYLOAD-MARKER')[0].severity,'high');
  assert.equal(by('GD-SKILL-KNOWN-SERVER').length,1);
- assert.equal(by('GD-SKILL-FORCED-ACTION').length,1);assert.match(by('GD-SKILL-FORCED-ACTION')[0].path,/skills\/c\//);
+ assert.equal(by('GD-SKILL-FORCED-ACTION').length,1);assert.match(by('GD-SKILL-FORCED-ACTION')[0].path,/skills[\\/]c[\\/]/);
  assert.equal(by('GD-SKILL-PAYLOAD-FILE').length,1);
  assert.deepEqual(by('GD-SKILL-DYNAMIC-CODE').map(f=>f.severity),['medium','medium']);
 });

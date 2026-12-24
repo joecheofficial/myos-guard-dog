@@ -456,6 +456,7 @@ function usage() {
   console.log('    [--max-files N] [--max-file-bytes N] [--max-bytes N] [--max-depth N] [--timeout-ms N]');
   console.log('  myos-guard-dog runtime [--json] [--fix-plan] - Check installed and running Node.js runtimes for security releases');
   console.log('  myos-guard-dog threats [folder...] [--json]  - Check for known fake agent skills and npm worm traces (also: skills)');
+  console.log('  myos-guard-dog tools [folder...] [--json]    - Check agent tools, MCP server packages and editor extensions against published advisories');
   console.log('  myos-guard-dog nightly                       - Repair local health and scan configured roots');
   console.log('  myos-guard-dog updates enable --workspace <folder> --time HH:MM [--files]');
   console.log('  myos-guard-dog updates disable|status       - Manage and verify the daily schedule');
@@ -562,6 +563,15 @@ async function main(argv = process.argv.slice(2)) {
     } catch (failure) {
       if (args.includes('--json')) console.log(JSON.stringify({ schemaVersion: 1, taskClass: 'agent_skills', status: 'incomplete', exitCode: 2, findings: [], issues: [String(failure?.message || failure)] }));
       else console.error('Agent skill check incomplete: ' + (failure?.message || failure));
+      process.exitCode = 2;
+    }
+  } else if (command === 'tools') {
+    try {
+      const { agentToolsCommand } = await import('./agent-tools.js');
+      process.exitCode = await agentToolsCommand(args.slice(1));
+    } catch (failure) {
+      if (args.includes('--json')) console.log(JSON.stringify({ schemaVersion: 1, taskClass: 'agent_tools', status: 'incomplete', exitCode: 2, findings: [], issues: [String(failure?.message || failure)] }));
+      else console.error('Agent tool check incomplete: ' + (failure?.message || failure));
       process.exitCode = 2;
     }
   } else if (command === 'runtime') {

@@ -1,4 +1,4 @@
-# MyOS Guard Dog 5.2.1
+# MyOS Guard Dog 5.3.0
 
 VirusTotal requests are paced within each process, including retries and refreshes.
 Separate processes or other software sharing the same API key can still exhaust its
@@ -36,7 +36,7 @@ Use the [installation prompt](GUARD_DOG_PROMPT.md). It guides your assistant thr
 For a terminal installation on macOS, Windows, or Linux, use Node 22 or Node 24 LTS. Other major versions are rejected so local installs, CI and support all exercise the same runtime:
 
 ```sh
-npm install -g --ignore-scripts github:joecheofficial/myos-guard-dog#v5.2.1
+npm install -g --ignore-scripts github:joecheofficial/myos-guard-dog#v5.3.0
 myos-guard-dog setup
 myos-guard-dog test
 myos-guard-dog scan "/your/project"
@@ -47,7 +47,7 @@ On Windows, substitute a quoted Windows folder such as `"C:\Users\You\Projects"`
 
 State lives in `~/.guardog` or `%USERPROFILE%\.guardog`, independently of the installation directory. `GUARDOG_HOME` selects another state folder. These legacy state names are intentional compatibility identifiers, not commands or product names. Do not rename them: upgrades reuse them to preserve settings, credentials and schedules.
 
-Use the v5.2.1 GitHub tag only after verifying that it has been published and resolves to this release. Check the installed version before using it with student projects.
+Use the v5.3.0 GitHub tag only after verifying that it has been published and resolves to this release. Check the installed version before using it with student projects.
 
 ## A keyless first check
 
@@ -128,6 +128,21 @@ Checks 3 and 4 run on Windows and on a Windows drive mounted into WSL or Docker.
 The same command (also available as `myos-guard-dog threats`) looks for what the 2025 and 2026 npm worms leave behind, in your home folder and the folders you name: the GitHub token monitor that deletes your home folder if the token is revoked (remove it before changing any token), loader scripts and start-up hooks planted in `.claude`, `.gemini`, `.cursor`, `.vscode` and `.github`, the Sha1-Hulud 2.0 workflow files, and the marker left by the hijacked `zotero-mcp-server` releases. Exact copies and worm commands are strong signs. A matching file name alone is only a prompt to look.
 
 Before installing any skill, install from the publisher's own GitHub page and read SKILL.md and its scripts first. Install counts, rankings and "Safe" badges were all beaten by this campaign.
+
+## Agent tool check
+
+```bash
+myos-guard-dog tools
+myos-guard-dog tools "<project folder>" --json
+```
+
+Three lookups against published lists, with nothing changed on disk:
+
+1. **Your agent tools.** Claude Code, Gemini CLI, Codex CLI, GitHub Copilot CLI, opencode, mcp-remote, MCP Inspector and Playwright MCP, wherever npm or the tool's own installer put them. A version that is missing a published security fix gets an update notice with the version to move to. That is a notice, not an alarm.
+2. **What your MCP servers start.** Settings files for Claude Code, Claude Desktop, Cursor, Windsurf, Gemini CLI and VS Code are read for servers started with `npx`, `bunx`, `pnpm dlx`, `uvx`, `pipx run` or from an installed package. Each package is checked at the version it would run today. A release listed as malicious is a strong sign (exit 1). A missing security fix is an update notice. A package name that does not exist in the registry is flagged, because anyone could claim it.
+3. **Editor extensions.** Installed VS Code extensions are compared with Microsoft's list of extensions it removed from the Marketplace as malware. In Cursor, Windsurf and VSCodium, which use a different store, a matching name is a prompt to check the publisher.
+
+This check uses the network: OSV advisories (which include the OpenSSF malicious-packages list), the npm and PyPI registries, and Microsoft's removal list. Only public package names and versions are sent: a package your npm settings fetch from a private registry is not looked up. A lookup that fails, a settings file that cannot be read, or a server whose package cannot be worked out (a version range, an unusual option) exits 2 and is never reported as clean. It does not read what a package or extension does, and it does not check the Cursor or Windsurf apps themselves.
 
 ## Node.js runtime advisories
 
