@@ -209,3 +209,33 @@ test('changed inventory cannot inherit advisory-complete coverage from a prior s
  const current=await scanWithProgress(two,{manifest,stateDir:root,budgetMs:1,now:()=>10,analyze:async p=>({...good(p.name),cveResults:{status:'unavailable'},decision:{action:'SILENT',coverage:'incomplete'}})});
  const merged=mergeAuditPhases(prior,current);assert.equal(merged.advisoryCheckedCount,0);assert.ok(merged.issues.some(i=>/inventory changed/.test(i)));
 }));
+
+test('a rotating pass ends at its boundary and never certifies earlier nights', () => fixture(async (root, {scanWithProgress}) => {
+  let tick=0;
+  const seen=[];
+  const run=budgetMs=>scanWithProgress(inventory,{manifest:path.join(root,'package.json'),stateDir:root,budgetMs,now:()=>tick,
+    analyze:async p=>{seen.push(p.name);tick++;return good(p.name);}});
+  await run(2); await run(2);
+  const last=await run(2);
+  assert.deepEqual(seen,inventory.packages.map(p=>p.name));
+  assert.equal(last.resume.passFinished,true);
+  assert.equal(last.resume.nextIndex,0);
+  assert.equal(last.scannedDependencyCount,1);
+  assert.equal(last.coverage,'incomplete');
+  assert.equal((await run(10)).coverage,'complete');
+}));
+
+test('wrap retains the worker pool when a full recheck fits', () => fixture(async (root,{scanWithProgress})=>{
+  const data={...inventory,packages:Array.from({length:8},(_,i)=>({name:String(i)}))};
+  let now=0,active=0,peak=0;
+  const options={manifest:path.join(root,'package.json'),stateDir:root,now:()=>now};
+  await scanWithProgress(data,{...options,budgetMs:4,analyze:async p=>{now++;return good(p.name);}});
+  const result=await scanWithProgress(data,{...options,budgetMs:100,concurrency:4,analyze:async p=>{
+    if(Number(p.name)<4) peak=Math.max(peak,++active);
+    await new Promise(resolve=>setImmediate(resolve));
+    if(Number(p.name)<4) active--;
+    return good(p.name);
+  }});
+  assert.equal(peak,4);
+  assert.equal(result.coverage,'complete');
+}));
