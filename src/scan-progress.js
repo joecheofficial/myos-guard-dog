@@ -35,6 +35,10 @@ async function runProgress(inventory, { manifest, stateDir, budgetMs, analyze, p
   } catch { /* Missing or damaged cursor restarts coverage, never certifies it. */ }
   mkdirSync(join(stateDir, 'scan-progress'), { recursive: true, mode: 0o700 });
   const ordered = inventory.packages.slice(start).concat(inventory.packages.slice(0, start));
+  // A budgeted continuation finishes the pending suffix first. Stop there
+  // when this run cannot afford another full pass. Never count old verdicts.
+  const pending = count - start;
+  const began = now();
   const rows = new Array(count);
   let stopReason = null;
   function checkpoint() {
@@ -45,7 +49,9 @@ async function runProgress(inventory, { manifest, stateDir, budgetMs, analyze, p
     summary.scannedDependencyCount = results.length;
     summary.deferredDependencyCount = count - results.length;
     summary.budgetExhausted = stopReason === 'time_budget';
-    summary.resume = { nextIndex: count ? (start + (firstUnfinished<0?count:firstUnfinished)) % count : 0, reason: stopReason, historicalResultsReused: false };
+    const passFinished = count > 0 && (firstUnfinished < 0 || firstUnfinished >= pending);
+    summary.resume = { passFinished, nextIndex: count ? (start + (firstUnfinished<0?count:firstUnfinished)) % count : 0, reason: stopReason, historicalResultsReused: false };
+    if (passFinished && results.length < count) summary.issues.push('Rotating pass reached the end of the inventory. Only this run counts toward current coverage.');
     if (stopReason) summary.issues.push(`Scan paused: ${stopReason}; ${results.length}/${count} dependencies checked this run. Next budgeted run resumes at dependency ${summary.resume.nextIndex + 1}.`);
     const temporary = path + '.' + randomUUID() + '.tmp';
     try {
@@ -64,8 +70,8 @@ async function runProgress(inventory, { manifest, stateDir, budgetMs, analyze, p
   const initial = checkpoint();
   if (initial.progressError) return initial;
   let next=0, failure=null, writeFailure=null;
-  async function worker() {
-    while(next<count && !stopReason && !failure && !writeFailure) {
+  async function worker(limit) {
+    while(next<limit && !stopReason && !failure && !writeFailure) {
       if(now()>=deadline){stopReason='time_budget';break;}
       const index=next++;
       try {rows[index]=await analyze(ordered[index]);}
@@ -75,7 +81,12 @@ async function runProgress(inventory, { manifest, stateDir, budgetMs, analyze, p
       if(rows[index]?.scanResults?.status==='rate_limited')stopReason='quota_exhausted';
     }
   }
-  await Promise.all(Array.from({length:Math.min(concurrency,count)},worker));
+  const pool = limit => Promise.all(Array.from({length: Math.min(concurrency,limit-next)}, () => worker(limit)));
+  await pool(pending);
+  if (start && !failure && !stopReason && !writeFailure) {
+    const finishedAt = now();
+    if ((finishedAt - began) * start < (deadline - finishedAt) * pending) await pool(count);
+  }
   if(failure)throw failure;
   if(writeFailure)return writeFailure;
   return checkpoint();
